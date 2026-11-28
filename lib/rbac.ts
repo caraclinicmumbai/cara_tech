@@ -147,6 +147,12 @@ export const CAPABILITIES = [
   // Branches (§branches): create / edit clinic branches. Admin-only by default (grant it
   // to a CEO/owner login via the Hierarchy screen if needed).
   "branches.manage",
+  // Billing (§3.4, docs/billing-plan.md). `master` = maintain the service/product master:
+  // codes, HSN/SAC, GST rates, price modes, prices, branch prices; upload and publish
+  // versions. "Authorized Admin" in the PRD — granted to no role here, so it reaches only
+  // crm_admin's wildcard until someone is given it in Hierarchy. CRM admin alone never
+  // implies the money capabilities that later phases add (ENO03).
+  "billing.master",
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -264,6 +270,11 @@ export const CAPABILITY_GROUPS: {
       { key: "branches.manage", label: "Manage branches" },
       { key: "settings.manage", label: "System settings" },
     ],
+  },
+  {
+    key: "billing",
+    label: "Billing",
+    capabilities: [{ key: "billing.master", label: "Maintain service/product price & tax master" }],
   },
 ];
 
@@ -570,6 +581,7 @@ export function routeCapability(pathname: string): Capability | null {
   if (pathname.startsWith("/whatsapp")) return "leads.whatsapp";
   if (pathname.startsWith("/calls")) return "calls.view";
   if (pathname.startsWith("/quotes")) return "quotes.view";
+  if (pathname.startsWith("/billing/items")) return "billing.master";
   return null;
 }
 

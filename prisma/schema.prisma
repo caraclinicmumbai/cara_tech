@@ -898,6 +898,7 @@ model Branch {
   campaignSettings      CampaignSetting[]
   postSalesJourneys     PostSalesJourney[]   @relation("JourneyBranch")
   adSpend               AdSpend[]            @relation("AdSpendBranch")
+  billingPrices         BillingBranchPrice[]
 
   // ── Scheduling (§3.2) ──
   hours              BranchHours[]
@@ -2350,4 +2351,98 @@ model TimeBlock {
   removedAt   DateTime?
 
   @@index([userId, startAt])
+}
+
+// ── Billing, invoicing, packages & payments (§3.4, docs/billing-plan.md) ─────────────
+// Money here is Decimal(14,2) — paise precision — never the whole-rupee Ints the older
+// quote/deposit tables use. Every financial row is append-only: corrections are new rows.
+
+/// A billable service or product (§3.4 BIL01). The identity only — its name, price and
+/// tax live on immutable versions, so a price or rate change never rewrites a bill that
+/// already used the old one (BIL02, INV01).
+model BillingItem {
+  id            String   @id @default(cuid())
+  /// The clinic's item code. Unique; what the upload matches on.
+  code          String   @unique
+  /// service | product — decides SAC vs HSN and the launch price-mode rule.
+  kind          String
+  /// The quote catalogue row this was copied from, when it was (scripts/seedBillingItems.ts).
+  catalogItemId String?  @unique
+  createdById   String?
+  createdAt     DateTime @default(now())
+
+  versions     BillingItemVersion[]
+  branchPrices BillingBranchPrice[]
+
+  @@index([kind])
+}
+
+/// One version of an item's commercial and tax terms (§3.4 BIL02, BIL03, INV01).
+///
+/// draft → published (or draft → discarded). Only a PUBLISHED version can be billed, and
+/// only one is in force at any instant: publishing a new one closes the previous one's
+/// `effectiveTo` at the new `effectiveFrom`; retiring an item end-dates it the same way. A published version is never edited — changing anything means
+/// a new version, which is what keeps yesterday's invoice exactly as issued.
+///
+/// The tax fields are deliberately NULLABLE: an unset rate is "not configured" and blocks
+/// billing. It is never read as zero (BIL03, INV02). A zero rate is a real value and must
+/// carry `zeroRateReference` — the notification or reason that makes it zero.
+model BillingItemVersion {
+  id                String      @id @default(cuid())
+  itemId            String
+  item              BillingItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  version           Int
+  /// draft | published | discarded
+  status            String      @default("draft")
+  name              String
+  category          String
+  /// half_day | full_day for the fixed-price hair transplant items (BIL09); else null.
+  surgeryCategory   String?
+  /// session | surgery | unit | ml | … — what one quantity means.
+  unit              String
+  /// HSN for products, SAC for services.
+  hsnSac            String?
+  /// Total GST % (CGST + SGST, or IGST). Null = not configured.
+  gstRate           Decimal?    @db.Decimal(5, 2)
+  zeroRateReference String?
+  /// inclusive | exclusive. Null = not configured.
+  priceMode         String?
+  /// Central price in `priceMode`. A branch may override it (BillingBranchPrice).
+  price             Decimal?    @db.Decimal(14, 2)
+  /// Branches it may be sold at. Empty = every branch.
+  branchIds         String[]    @default([])
+  /// Products whose stock is counted and reserved before an invoice issues (BIL04, BIL11).
+  stockTracked      Boolean     @default(false)
+  /// Who signs a service off as delivered (doctor | ot_team | therapist …), for packages.
+  completionSource  String?
+  effectiveFrom     DateTime
+  effectiveTo       DateTime?
+  /// Why this version exists — mandatory on publish (ENO18).
+  reason            String?
+  createdById       String?
+  createdAt         DateTime    @default(now())
+  publishedById     String?
+  publishedAt       DateTime?
+
+  @@unique([itemId, version])
+  @@index([status, effectiveFrom])
+}
+
+/// A branch's own price for an item (§3.4 BIL02 — "resolve approved central and branch
+/// prices"). Immutable like versions: changing it closes this row and adds another.
+/// Price only — the tax terms are the item's, identical at every branch.
+model BillingBranchPrice {
+  id            String      @id @default(cuid())
+  itemId        String
+  item          BillingItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  branchId      String
+  branch        Branch      @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  price         Decimal     @db.Decimal(14, 2)
+  effectiveFrom DateTime
+  effectiveTo   DateTime?
+  reason        String
+  createdById   String?
+  createdAt     DateTime    @default(now())
+
+  @@index([itemId, branchId, effectiveFrom])
 }
