@@ -71,7 +71,7 @@ D02, D05.
   verify (PAY08). Screenshot-only evidence stays pending.
 - Prepaid register screen; record/confirm payment screens.
 
-### Phase 3 — Billing preview and paid B2C invoice
+### Phase 3 — Billing preview and paid B2C invoice ✅ built on `dev`
 BIL04, BIL05, BIL10, BIL11, BIL12, INV05, INV06, INV07, INV08, INV09, INV10, INV12,
 PAY06, ENO02, ENO04; T02, T03, T07, T11–T13, C01, X01–X05.
 - `BillingPreview` (own snapshot, optional quote copy, final price overrides with reason
@@ -125,7 +125,10 @@ PKG12, PC08, ENO08, ENO19, ENO20, NFR01–06; D06, X09, X18–X22.
 | D10 | Statutory cash check | Refuse cash that would take one patient's cash on one day to ₹2,00,000 or more (setting `billing.cashDailyLimit`). | PAY01; Income-tax Act s.269ST. |
 | D11 | Lender changes a DO after verification | Not editable here — an Accounts exception (later phase). Before verification a revision replaces the pending DO. | D05: one DO can never fund twice. |
 | D12 | Leads with money | Can't be permanently deleted or auto-merged. | ENO08; financial retention outranks erasure. |
-| D8 | Invoice number format (Phase 3) | `<entity series>/<FY>/<6-digit serial>`, e.g. `CHPL-MH/26-27/000123`, ≤ 16 chars, one series per GSTIN per financial year, gaps never reused. | Rule 46 (≤16 chars, unique per FY). |
+| D8 | Invoice number format | `<prefix>/<yyYY>/<5-digit serial>`, e.g. `MH/2627/00001` — a separate ≤5-char invoice prefix per entity, because the entity code would push numbers past 16 characters. One series per GSTIN per financial year; numbers allocated inside the issuing transaction, never reused. | Rule 46 (≤16 chars, unique per FY). |
+| D13 | Issuing | One database transaction (no external call in B2C), so an invoice either fully exists or doesn't; retry returns it. Holds are kept for refunds/disputes. | INV07, INV10. |
+| D14 | Discount authority | One limit (10% below the approved price, override + discounts combined, per line); beyond it a different person with `billing.discount.approve` approves that exact calculation. | BIL06, T03 — per-role limits await CARA's numbers. |
+| D15 | Stocked products | The desk confirms "in hand to supply" per line until inventory exists. | BIL04/BIL11 without a stock module. |
 
 ## Decisions only CARA can make (needed before go-live, not before building)
 

@@ -17,7 +17,7 @@ export type EntityRow = EntityInput & { id: string; stateName: string; active: b
 type BranchRow = { id: string; name: string; entityId: string | null; hasMoney: boolean };
 type PartnerRow = { id: string; code: string; name: string; active: boolean };
 
-const EMPTY: EntityInput = { code: "", legalName: "", gstin: "", addressLine1: "", addressLine2: "", city: "", pincode: "" };
+const EMPTY: EntityInput = { code: "", legalName: "", gstin: "", invoicePrefix: "", addressLine1: "", addressLine2: "", city: "", pincode: "" };
 
 function useRun() {
   const router = useRouter();
@@ -45,10 +45,10 @@ function EntityForm({ initial, id, onDone, locked }: { initial: EntityInput; id:
     <label className={`space-y-1 ${cls}`}>
       <span className="cara-label">{label}</span>
       <input
-        className={`cara-input ${k === "gstin" || k === "code" ? "font-mono" : ""}`}
+        className={`cara-input ${k === "gstin" || k === "code" || k === "invoicePrefix" ? "font-mono" : ""}`}
         value={f[k] ?? ""}
         disabled={locked && (k === "gstin" || k === "code")}
-        onChange={(e) => setF({ ...f, [k]: k === "gstin" || k === "code" ? e.target.value.toUpperCase() : e.target.value })}
+        onChange={(e) => setF({ ...f, [k]: k === "gstin" || k === "code" || k === "invoicePrefix" ? e.target.value.toUpperCase() : e.target.value })}
       />
     </label>
   );
@@ -58,6 +58,7 @@ function EntityForm({ initial, id, onDone, locked }: { initial: EntityInput; id:
         {F("code", "Code / invoice series (e.g. CHPL-MH)")}
         {F("gstin", "GSTIN")}
         {F("legalName", "Legal name")}
+        {F("invoicePrefix", "Invoice prefix (≤5, e.g. MH)")}
         {F("addressLine1", "Address", "sm:col-span-2")}
         {F("addressLine2", "Address line 2")}
         {F("city", "City")}
@@ -113,7 +114,8 @@ export function EntitiesAdmin({ entities, branches, partners }: { entities: Enti
                   {!e.active && <span className="cara-badge">inactive</span>}
                 </div>
                 <div className="cara-note">
-                  GSTIN <span className="font-mono">{e.gstin}</span> · {e.stateName}
+                  GSTIN <span className="font-mono">{e.gstin}</span> · {e.stateName} · invoices{" "}
+                  {e.invoicePrefix ? <span className="font-mono">{e.invoicePrefix}/YYyy/00001</span> : <strong>no prefix yet — can&apos;t issue</strong>}
                   {e.city ? ` · ${e.city}` : ""}
                 </div>
                 <div className="cara-note">Branches: {e.branchNames.length ? e.branchNames.join(", ") : "none yet"}</div>

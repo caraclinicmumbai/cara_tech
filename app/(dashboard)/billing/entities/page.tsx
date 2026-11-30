@@ -32,6 +32,7 @@ export default async function BillingEntitiesPage() {
           code: e.code,
           legalName: e.legalName,
           gstin: e.gstin,
+          invoicePrefix: e.invoicePrefix ?? "",
           stateName: e.stateName,
           addressLine1: e.addressLine1 ?? "",
           addressLine2: e.addressLine2 ?? "",

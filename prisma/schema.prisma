@@ -184,6 +184,8 @@ model Lead {
   payments            PaymentSource[]
   prepaidRecords      PrepaidRecord[]
   deliveryOrders      EmiDeliveryOrder[]
+  billingPreviews     BillingPreview[]
+  billingInvoices     BillingInvoice[]
 
   @@index([status])
   @@index([phone])
@@ -2464,8 +2466,12 @@ model BillingBranchPrice {
 /// an approved transfer, even when the brand name is the same.
 model BillingEntity {
   id           String   @id @default(cuid())
-  /// Short code, also the invoice series prefix — e.g. "CHPL-MH".
+  /// Short code, e.g. "CHPL-MH".
   code         String   @unique
+  /// Invoice number prefix, ≤5 characters (e.g. "MH"). Numbers read MH/2627/00001 —
+  /// Rule 46 caps an invoice number at 16 characters, so the entity code can't be the
+  /// series. Required before this entity can issue an invoice.
+  invoicePrefix String? @unique
   legalName    String
   gstin        String   @unique
   /// GST state code (first two digits of the GSTIN), e.g. "27" Maharashtra.
@@ -2484,6 +2490,8 @@ model BillingEntity {
   payments       PaymentSource[]
   prepaidRecords PrepaidRecord[]
   deliveryOrders EmiDeliveryOrder[]
+  invoiceSeries  InvoiceSeries[]
+  invoices       BillingInvoice[]
 }
 
 /// A configured EMI lender (§3.4 PAY08) — Bajaj EMI, Arthsutra, Fatakpay …
@@ -2633,7 +2641,8 @@ model FundingPortion {
   record    PrepaidRecord? @relation(fields: [recordId], references: [id], onDelete: Restrict)
   createdAt DateTime       @default(now())
 
-  entries LedgerEntry[]
+  entries      LedgerEntry[]
+  applications InvoiceFunding[]
 
   @@index([sourceId])
   @@index([recordId])
@@ -2724,4 +2733,189 @@ model LedgerEntry {
   @@index([recordId])
   @@index([portionId])
   @@index([holdId])
+}
+
+/// Per-entity, per-financial-year invoice counter (§3.4 INV06). Incremented under a row
+/// lock INSIDE the issuing transaction, so a number is consumed only by an invoice that
+/// committed — no gaps from failed attempts, and never reused.
+model InvoiceSeries {
+  id            String        @id @default(cuid())
+  entityId      String
+  entity        BillingEntity @relation(fields: [entityId], references: [id], onDelete: Restrict)
+  /// "2026-27"
+  financialYear String
+  lastNumber    Int           @default(0)
+
+  @@unique([entityId, financialYear])
+}
+
+/// A bill being prepared (§3.4 BIL10) — not an invoice: no number, no PDF. Lines hold the
+/// item terms resolved when they were added (version + price), so a master change never
+/// silently changes a bill on screen; "Refresh prices" re-resolves deliberately (BIL02).
+/// Every change recalculates `calcHash`; an approval is tied to the hash, so any change
+/// voids it (PC05, ENO04).
+model BillingPreview {
+  id                String                  @id @default(cuid())
+  leadId            String
+  lead              Lead                    @relation(fields: [leadId], references: [id], onDelete: Restrict)
+  /// The supplying branch — decides the entity (GSTIN) and invoice series.
+  branchId          String
+  entityId          String
+  /// The quote this was copied from, if any. Optional; never locks money (BIL05, PC05).
+  quoteId           String?
+  /// draft | issued | abandoned
+  status            String                  @default("draft")
+  billDiscountType  String?
+  billDiscountValue Decimal?                @db.Decimal(14, 2)
+  calcHash          String?
+  createdById       String?
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
+
+  lines     BillingPreviewLine[]
+  funding   BillingPreviewFunding[]
+  approvals BillingApproval[]
+  invoice   BillingInvoice?
+
+  @@index([leadId, status])
+}
+
+model BillingPreviewLine {
+  id               String         @id @default(cuid())
+  previewId        String
+  preview          BillingPreview @relation(fields: [previewId], references: [id], onDelete: Cascade)
+  sortOrder        Int            @default(0)
+  itemId           String
+  /// The item version and unit price resolved when the line was added or refreshed.
+  itemVersionId    String
+  unitPrice        Decimal        @db.Decimal(14, 2)
+  /// central | branch
+  priceSource      String
+  quantity         Decimal        @db.Decimal(10, 3)
+  /// An authorized final unit price (in the item's price mode) and why (ENO04).
+  finalUnitPrice   Decimal?       @db.Decimal(14, 2)
+  finalPriceReason String?
+  discountType     String?
+  discountValue    Decimal?       @db.Decimal(14, 2)
+  /// For a stock-tracked product: the desk confirms it's in hand to supply (BIL04/BIL11),
+  /// until the inventory module counts stock.
+  stockConfirmed   Boolean        @default(false)
+
+  @@index([previewId])
+}
+
+/// What the patient pays the bill with (§3.4 PAY06): chosen amounts from daily prepaid
+/// records and from confirmed direct payments. Re-checked against the ledger at issue.
+model BillingPreviewFunding {
+  id        String         @id @default(cuid())
+  previewId String
+  preview   BillingPreview @relation(fields: [previewId], references: [id], onDelete: Cascade)
+  /// prepaid | direct
+  kind      String
+  recordId  String?
+  portionId String?
+  amount    Decimal        @db.Decimal(14, 2)
+
+  @@index([previewId])
+}
+
+/// An approval of a discount / final price beyond the approver-free limit (§3.4 BIL06,
+/// ENO03). Bound to the exact calculation hash: any later change needs a new approval.
+/// The approver is never the person who prepared the bill.
+model BillingApproval {
+  id           String         @id @default(cuid())
+  previewId    String
+  preview      BillingPreview @relation(fields: [previewId], references: [id], onDelete: Cascade)
+  calcHash     String
+  approvedById String
+  reason       String
+  createdAt    DateTime       @default(now())
+
+  @@index([previewId])
+}
+
+/// An issued, fully paid B2C invoice (§3.4 INV05–INV09). Immutable: lines, taxes,
+/// supplier and patient details are snapshotted at issue and every reprint renders the
+/// snapshot (INV06). Corrections are cancellation + replacement (Phase 5), never edits.
+model BillingInvoice {
+  id            String         @id @default(cuid())
+  number        String         @unique
+  entityId      String
+  entity        BillingEntity  @relation(fields: [entityId], references: [id], onDelete: Restrict)
+  branchId      String
+  leadId        String
+  lead          Lead           @relation(fields: [leadId], references: [id], onDelete: Restrict)
+  previewId     String         @unique
+  preview       BillingPreview @relation(fields: [previewId], references: [id], onDelete: Restrict)
+  quoteId       String?
+  financialYear String
+  issuedAt      DateTime       @default(now())
+  /// issued | cancellation_requested | cancelled (Phase 5)
+  status        String         @default("issued")
+  currency      String         @default("INR")
+  taxProfile    String
+  taxableValue  Decimal        @db.Decimal(14, 2)
+  cgst          Decimal        @db.Decimal(14, 2)
+  sgst          Decimal        @db.Decimal(14, 2)
+  igst          Decimal        @db.Decimal(14, 2)
+  roundOff      Decimal        @db.Decimal(14, 2)
+  grandTotal    Decimal        @db.Decimal(14, 2)
+  calcHash      String
+  /// Everything the document shows, frozen: supplier, recipient, lines, rate groups,
+  /// funding. The PDF and the screen render THIS.
+  snapshot      Json
+  operationKey  String         @unique
+  issuedById    String?
+
+  lines   BillingInvoiceLine[]
+  funding InvoiceFunding[]
+
+  @@index([leadId])
+  @@index([entityId, issuedAt])
+}
+
+model BillingInvoiceLine {
+  id             String         @id @default(cuid())
+  invoiceId      String
+  invoice        BillingInvoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  sortOrder      Int
+  itemId         String
+  itemVersionId  String
+  itemCode       String
+  name           String
+  kind           String
+  hsnSac         String
+  quantity       Decimal        @db.Decimal(10, 3)
+  priceMode      String
+  unitPrice      Decimal        @db.Decimal(14, 2)
+  finalUnitPrice Decimal?       @db.Decimal(14, 2)
+  referenceBase  Decimal        @db.Decimal(14, 2)
+  discount       Decimal        @db.Decimal(14, 2)
+  taxableValue   Decimal        @db.Decimal(14, 2)
+  gstRate        Decimal        @db.Decimal(5, 2)
+  cgst           Decimal        @db.Decimal(14, 2)
+  sgst           Decimal        @db.Decimal(14, 2)
+  igst           Decimal        @db.Decimal(14, 2)
+  gross          Decimal        @db.Decimal(14, 2)
+
+  @@index([invoiceId])
+}
+
+/// One funding application on an issued invoice (§3.4 INV07, PC04, PAY06): which portion
+/// of which payment paid how much — a prepaid redemption (with its ledger entry) or a
+/// direct payment applied whole or in part. Permanent; sums to the invoice total.
+model InvoiceFunding {
+  id        String         @id @default(cuid())
+  invoiceId String
+  invoice   BillingInvoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  /// prepaid | direct
+  kind      String
+  portionId String
+  portion   FundingPortion @relation(fields: [portionId], references: [id], onDelete: Restrict)
+  recordId  String?
+  amount    Decimal        @db.Decimal(14, 2)
+  createdAt DateTime       @default(now())
+
+  @@index([invoiceId])
+  @@index([portionId])
 }

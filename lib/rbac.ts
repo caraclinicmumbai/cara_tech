@@ -168,6 +168,14 @@ export const CAPABILITIES = [
   "billing.payment.record",
   "billing.payment.verify",
   "billing.emi.verify",
+  // `bill` = prepare a bill: add items, quantities, an authorized final price with a
+  // reason, discounts within the limit, choose what pays for it (the PRD's "billing
+  // previews" — Sales and the desk). `invoice.issue` = issue the paid invoice (the
+  // cashier). `discount.approve` = approve a bill whose discount goes past the limit —
+  // never one you prepared yourself.
+  "billing.bill",
+  "billing.invoice.issue",
+  "billing.discount.approve",
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -295,6 +303,9 @@ export const CAPABILITY_GROUPS: {
       { key: "billing.payment.record", label: "Take payments (cash, POS, UPI/bank, EMI DO)" },
       { key: "billing.payment.verify", label: "Verify bank/UPI payments (Accounts)" },
       { key: "billing.emi.verify", label: "Verify EMI Delivery Orders" },
+      { key: "billing.bill", label: "Prepare bills (items, final price, discounts, funding)" },
+      { key: "billing.invoice.issue", label: "Issue paid invoices" },
+      { key: "billing.discount.approve", label: "Approve discounts beyond the limit" },
     ],
   },
 ];
@@ -327,6 +338,8 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     // Accounts to verify, attaches EMI DOs.
     "billing.prepaid.view",
     "billing.payment.record",
+    "billing.bill",
+    "billing.invoice.issue",
   ],
   telecaller: [
     "leads.view",
@@ -354,8 +367,10 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "appointments.book",
     "appointments.viewAllBranches",
     "appointments.bookAnyBranch",
-    // Counsellors see what the patient has paid — not take it.
+    // Counsellors see what the patient has paid — not take it — and may prepare the bill
+    // (final price within their limit); the desk issues it.
     "billing.prepaid.view",
+    "billing.bill",
   ],
   telecalling_head: [
     "leads.view",
@@ -389,6 +404,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "appointments.viewAllBranches",
     "appointments.bookAnyBranch",
     "billing.prepaid.view",
+    "billing.bill",
   ],
   branch_manager: [
     "leads.view",
@@ -439,6 +455,9 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "appointments.refund",
     "billing.prepaid.view",
     "billing.payment.record",
+    "billing.bill",
+    "billing.invoice.issue",
+    "billing.discount.approve",
   ],
   sales_head: [
     "leads.view",
@@ -483,6 +502,8 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "appointments.approveLeave",
     "appointments.refund",
     "billing.prepaid.view",
+    "billing.bill",
+    "billing.discount.approve",
   ],
 
   // ── The post-sales / clinical roles (§post-sales). Note what is ABSENT from all
@@ -518,6 +539,8 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "billing.payment.record",
     "billing.payment.verify",
     "billing.emi.verify",
+    "billing.bill",
+    "billing.invoice.issue",
     "audit.view",
   ],
 };

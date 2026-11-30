@@ -66,6 +66,9 @@ const NEW_CAPABILITIES: Capability[] = [
   "billing.payment.record",
   "billing.payment.verify",
   "billing.emi.verify",
+  "billing.bill",
+  "billing.invoice.issue",
+  "billing.discount.approve",
 ];
 
 /// Every capability that now gates a top-level route. A customised role missing one of

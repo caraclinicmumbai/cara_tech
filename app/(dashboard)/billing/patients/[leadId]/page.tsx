@@ -7,6 +7,7 @@ import { istDateKey, formatIst } from "@/lib/datetime";
 import { patientMoney, MODE_LABELS, BASIS_LABELS, type PaymentLine } from "@/lib/billing/payments";
 import { RecordPaymentForm } from "@/components/billing/RecordPaymentForm";
 import { VerifyTransfer, VerifyDo } from "@/components/billing/PaymentReview";
+import { StartBill } from "@/components/billing/StartBill";
 
 export const dynamic = "force-dynamic";
 
@@ -63,6 +64,7 @@ export default async function PatientMoneyPage({ params }: { params: Promise<{ l
   if (!money) notFound();
 
   const canRecord = can(user.role, "billing.payment.record");
+  const canBill = can(user.role, "billing.bill");
   const canVerify = can(user.role, "billing.payment.verify");
   const canVerifyDo = can(user.role, "billing.emi.verify");
   const today = istDateKey(new Date());
@@ -71,6 +73,15 @@ export default async function PatientMoneyPage({ params }: { params: Promise<{ l
     prisma.branch.findMany({ where: { active: true }, orderBy: { name: "asc" }, select: { id: true, name: true, billingEntity: { select: { code: true, active: true } } } }),
     prisma.emiPartner.findMany({ where: { active: true }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
     user.id ? prisma.user.findUnique({ where: { id: user.id }, select: { branchId: true } }) : null,
+  ]);
+  const [quotes, drafts, invoices] = await Promise.all([
+    prisma.quote.findMany({
+      where: { leadId, status: { notIn: ["rejected", "withdrawn", "expired", "replaced", "converted", "completed"] } },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, treatment: true, status: true, totalPayable: true },
+    }),
+    prisma.billingPreview.findMany({ where: { leadId, status: "draft" }, orderBy: { updatedAt: "desc" }, select: { id: true, updatedAt: true, _count: { select: { lines: true } } } }),
+    prisma.billingInvoice.findMany({ where: { leadId }, orderBy: { issuedAt: "desc" }, select: { id: true, number: true, issuedAt: true, grandTotal: true, status: true } }),
   ]);
   const canSeeLead = can(user.role, "leads.view");
   const pendingDos = money.deliveryOrders.filter((d) => d.status === "pending");
@@ -126,6 +137,38 @@ export default async function PatientMoneyPage({ params }: { params: Promise<{ l
           />
         </div>
       )}
+
+      <div className="cara-card space-y-3 p-5">
+        <div className="cara-sec-hd">Bills & invoices</div>
+        {canBill && (
+          <StartBill
+            leadId={leadId}
+            defaultBranchId={me?.branchId ?? null}
+            quotes={quotes}
+            branches={branches.filter((b) => b.billingEntity?.active).map((b) => ({ id: b.id, name: b.name, entityCode: b.billingEntity!.code }))}
+          />
+        )}
+        {drafts.map((d) => (
+          <div key={d.id} className="text-sm">
+            Bill in progress ·{" "}
+            <Link href={`/billing/bills/${d.id}`} className="underline">
+              {d._count.lines} item(s), changed {formatIst(d.updatedAt)}
+            </Link>
+          </div>
+        ))}
+        {invoices.map((i) => (
+          <div key={i.id} className="text-sm">
+            Invoice{" "}
+            <Link href={`/billing/invoices/${i.id}`} className="font-mono underline">
+              {i.number}
+            </Link>{" "}
+            <span className="cara-note">
+              · {formatIst(i.issuedAt)} · {inr(i.grandTotal.toFixed(2))} · {i.status}
+            </span>
+          </div>
+        ))}
+        {!canBill && drafts.length === 0 && invoices.length === 0 && <p className="cara-note">No bills yet.</p>}
+      </div>
 
       {(money.pending.length > 0 || pendingDos.length > 0) && (
         <div className="cara-card space-y-3 p-5">

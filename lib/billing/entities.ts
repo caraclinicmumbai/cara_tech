@@ -48,6 +48,8 @@ export type EntityInput = {
   code: string;
   legalName: string;
   gstin: string;
+  /// ≤5 characters; the invoice number series (MH/2627/00001).
+  invoicePrefix?: string | null;
   addressLine1?: string | null;
   addressLine2?: string | null;
   city?: string | null;
@@ -64,10 +66,15 @@ function clean(input: EntityInput) {
   if (!input.legalName.trim()) throw new BillingError("Legal name is required");
   const problem = gstinProblem(gstin);
   if (problem) throw new BillingError(problem);
+  const prefix = (input.invoicePrefix ?? "").trim().toUpperCase() || null;
+  if (prefix && !/^[A-Z0-9][A-Z0-9-]{0,4}$/.test(prefix)) {
+    throw new BillingError("Invoice prefix: 1–5 letters, digits or - (an invoice number may be at most 16 characters)");
+  }
   return {
     code,
     legalName: input.legalName.trim(),
     gstin,
+    invoicePrefix: prefix,
     stateCode: gstin.slice(0, 2),
     stateName: GST_STATES[gstin.slice(0, 2)],
     addressLine1: t(input.addressLine1),
@@ -79,8 +86,11 @@ function clean(input: EntityInput) {
 
 export async function createEntity(input: EntityInput, actor: Actor): Promise<string> {
   const data = clean(input);
-  const clash = await prisma.billingEntity.findFirst({ where: { OR: [{ code: data.code }, { gstin: data.gstin }] }, select: { code: true, gstin: true } });
-  if (clash) throw new BillingError(clash.gstin === data.gstin ? `GSTIN ${data.gstin} is already an entity` : `Code ${data.code} is taken`);
+  const clash = await prisma.billingEntity.findFirst({
+    where: { OR: [{ code: data.code }, { gstin: data.gstin }, ...(data.invoicePrefix ? [{ invoicePrefix: data.invoicePrefix }] : [])] },
+    select: { code: true, gstin: true },
+  });
+  if (clash) throw new BillingError(clash.gstin === data.gstin ? `GSTIN ${data.gstin} is already an entity` : clash.code === data.code ? `Code ${data.code} is taken` : `Invoice prefix ${data.invoicePrefix} is taken`);
   const e = await prisma.billingEntity.create({ data: { ...data, createdById: actor.id ?? null } });
   await writeAudit({ actorId: actor.id, actorEmail: actor.email, action: "billing.entity.create", entityType: "billing_entity", entityId: e.id, newValue: `${data.code} ${data.gstin}` });
   return e.id;
@@ -95,6 +105,13 @@ export async function updateEntity(id: string, input: EntityInput, actor: Actor)
   if (before.gstin !== data.gstin || before.code !== data.code) {
     const used = await prisma.paymentSource.count({ where: { entityId: id } });
     if (used > 0) throw new BillingError("Money has been recorded under this GSTIN — its GSTIN and code can't change. Create a new entity instead.");
+  }
+  if (before.invoicePrefix !== data.invoicePrefix) {
+    // A series in use can't be renamed: issued numbers must stay unique and traceable.
+    if (await prisma.billingInvoice.count({ where: { entityId: id } })) throw new BillingError("Invoices have been issued in this series — its prefix can't change");
+    if (data.invoicePrefix && (await prisma.billingEntity.findFirst({ where: { invoicePrefix: data.invoicePrefix, NOT: { id } } }))) {
+      throw new BillingError(`Invoice prefix ${data.invoicePrefix} is taken`);
+    }
   }
   await prisma.billingEntity.update({ where: { id }, data });
   await writeAudit({

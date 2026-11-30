@@ -15,7 +15,12 @@ export const BILLING_ROUND_TO_RUPEE = "billing.roundToRupee";
 /// cash from one person in a day). The desk is stopped before it records the payment.
 export const BILLING_CASH_DAILY_LIMIT = "billing.cashDailyLimit";
 
+/// How far below the approved price a line may be billed — by final-price override and
+/// discounts combined — before a second person must approve it (BIL06, ENO03). Percent.
+export const BILLING_DISCOUNT_LIMIT_PCT = "billing.discountLimitPct";
+
 export const BILLING_SETTING_DEFAULTS: Record<string, unknown> = {
+  [BILLING_DISCOUNT_LIMIT_PCT]: 10,
   [BILLING_IGST_ENABLED]: false,
   [BILLING_ROUND_TO_RUPEE]: true,
   [BILLING_CASH_DAILY_LIMIT]: 200000,

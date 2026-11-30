@@ -190,3 +190,84 @@ advance or an EMI Delivery Order. Accounts works the same Payments page.
   `BACKFILL_APPLY=1 npm run backfill:capabilities` so roles with customised permissions
   get the new billing capabilities; create the billing entities and point each branch at
   one before anyone takes money.
+
+## Phase 3 — Bills and the paid B2C invoice (built, `dev`)
+
+### Trigger
+
+From a patient's money page (**Bills & invoices**): **New bill** at a supplying branch, or
+**Bill this quote** to start from one of the patient's open quotes. Sidebar → **Invoices**
+lists issued invoices and bills in progress.
+
+### Step by step
+
+1. **A bill** (`BillingPreview`) is not an invoice: no number, no PDF. Its supplying branch
+   fixes the entity (GSTIN) and invoice series.
+2. **Items** come only from what's on sale at that branch now, at that branch's price. A
+   line keeps the item version and price it was added with; if the price list changes,
+   the line is flagged *Price list changed* and the bill can't issue until **Refresh
+   prices** (BIL02, X21).
+3. **Final price and discounts.** An authorized final price needs a written reason
+   (ENO04). Line and bill discounts come off the base before GST (BIL06). Each line shows
+   how far below the approved price it ends up; past the limit (default 10%) the bill
+   needs **approval by someone other than its preparer**, bound to that exact
+   calculation — any later change needs a fresh approval (T03).
+4. **Stocked products** need "In hand to supply now" ticked (BIL04/BIL11 — until the
+   inventory module counts stock).
+5. **How it's paid**: chosen amounts from the patient's daily prepaid records and from
+   confirmed bill payments (same GSTIN only). "Take a payment for this bill" goes to the
+   money page. The bill shows what's still to pay; over-funding is refused.
+6. **Issue** (`billing.invoice.issue`) — one database transaction, in this order: lock the
+   bill → prepaid records → bill-payment portions (id order) → series. Re-check the
+   calculation equals what the person saw (hash), every rupee covered exactly, each source
+   still available; redeem prepaid amounts (ledger `redeem`, oldest portion first), apply
+   bill payments (`InvoiceFunding`, permanent), take the next number, write the invoice
+   with a frozen snapshot. All or nothing. A retry / double click / dropped connection
+   returns the committed invoice (INV10, T13).
+7. **Numbering** (INV06): `<prefix>/<yyYY>/<serial>`, e.g. `MH/2627/00001` — one series per
+   entity per financial year (April–March), at most 16 characters, numbers consumed only
+   by committed invoices, never reused.
+8. **Quote conversion** (ENO02): a bill copied from a quote converts THAT quote through the
+   existing `recordInvoice` path (legacy `Invoice` row, branch credit, post-sales
+   journey). A bill started from scratch converts nothing.
+9. **The invoice** (`/billing/invoices/[id]`, PDF at `/api/billing/invoices/[id]/pdf`)
+   renders the frozen snapshot: supplier name/address/GSTIN/state, number, date, place of
+   supply, patient, HSN/SAC, quantity, value, discount, taxable value, CGST/SGST (or IGST)
+   rate and amount per line, the rate-wise summary, round-off, total in words, and what
+   paid it — each prepaid record split into its original payments.
+
+### Key files
+
+| File | Role |
+|---|---|
+| `lib/billing/bills.ts` | Bills (create, lines, discounts, refresh, funding, approval, abandon), `loadBill` (view + blockers), `issueInvoice`, numbering, amount in words |
+| `lib/billing/invoicePdf.ts` | Tax invoice PDF from the snapshot |
+| `app/(dashboard)/billing/bills/[id]`, `billing/invoices`, `invoices/[id]` | Screens; `bills/actions.ts` re-checks capabilities |
+| `components/billing/BillEditor.tsx`, `StartBill.tsx` | Bill editor; start a bill / bill a quote |
+| `prisma/migrations/20261201120000_billing_invoices` | `InvoiceSeries`, `BillingPreview` (+ lines, funding, approvals), `BillingInvoice` (+ lines), `InvoiceFunding`, `BillingEntity.invoicePrefix` |
+
+### Configuration
+
+| What | Where | Default |
+|---|---|---|
+| `billing.bill` | Hierarchy | front desk, telecaller, telecalling head, branch manager, sales head, accounts |
+| `billing.invoice.issue` | Hierarchy | front desk, branch manager, accounts |
+| `billing.discount.approve` | Hierarchy | branch manager, sales head |
+| Discount limit before approval | setting `billing.discountLimitPct` | 10 (%) |
+| Invoice prefix | Billing entities | none — an entity can't issue until set |
+
+### Limitations
+
+- Quotes still calculate with their own whole-rupee maths (`computeQuoteTotals`); moving
+  them onto the shared engine (ENO01) is pending. A copied quote contributes its item,
+  quantity and discount; the bill shows the quoted total beside its own.
+- Quotes whose treatment isn't linked to a price-master item can't be copied
+  automatically — the bill says so and the item is added by hand.
+- No stock counts or reservations — the desk confirms stocked products by hand.
+- No package coverage check yet (BIL04, "already paid in a package") — Phase 4.
+- No invoice delivery on WhatsApp yet (INV12) — print/download only.
+- No cancellation/reissue (INV11) — Phase 5. An issued invoice can't change.
+- Discount approval is per bill, by percentage below the approved price; per-role
+  limits, floors and non-stacking rules aren't configurable yet.
+- Excess on a bill payment stays as "waiting for an invoice" (usable on the next bill);
+  reclassifying it into prepaid or refunding it (PAY09) is Phase 5.
