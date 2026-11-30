@@ -40,7 +40,7 @@ Each phase ships on `dev`, with a `npm run check:billing` suite growing to cover
 PRD's acceptance tests for that phase. Nothing financial is switched on for staff until
 Finance's launch decisions (bottom of this file) are recorded.
 
-### Phase 1 — Item & tax master + the one calculation engine
+### Phase 1 — Item & tax master + the one calculation engine ✅ built on `dev`
 BIL01, BIL02, BIL03, BIL06, BIL07, BIL08, BIL09 (fixed surgery items), INV01, INV02,
 INV03, INV04 (rate groups), ENO01, ENO16, G03; upload contract; T01, T04, T05, T08, T09,
 T10, T15, P11, UC I01.
@@ -115,7 +115,7 @@ PKG12, PC08, ENO08, ENO19, ENO20, NFR01–06; D06, X09, X18–X22.
 | # | Decision | Default used | Why |
 |---|---|---|---|
 | D1 | Is Cara now THE billing system for patient invoices? | Yes — Cara issues B2C invoices; the old external `Invoice` path stays for legacy/manual records. | PRD ENO15: "Billing is the single financial record". |
-| D2 | Starting item master | Copy the existing **services** from `CatalogItem` as drafts (rate 5 kept as a draft value, "NA"/0 left **blank**, no HSN/SAC). Admin completes and publishes, or uploads CARA's approved CSV instead. | BIL03 forbids a missing rate becoming zero; avoids retyping 182 names. |
+| D2 | Starting item master | Copy the existing **services** from `CatalogItem` as drafts (rate 5 kept as a draft value, "NA"/0 left **blank**, HSN/SAC and price mode left **blank** — the catalogue never said whether its prices include GST). Admin completes and publishes, or uploads CARA's approved CSV instead. | BIL03 forbids a missing rate becoming zero; avoids retyping 182 names. |
 | D3 | Rounding | Each tax component rounded half-up to the paisa; invoice total rounded to the nearest rupee with an explicit "Round off" line (switchable). | G03 asks for one explicit rule; rupee round-off is the norm on Indian B2C bills. |
 | D4 | CGST/SGST split | Each half computed separately on the taxable value, so the two amounts are always equal. | INV03 "splitting the total GST rate equally". |
 | D5 | Inclusive line, no discount | Taxable value = listed gross ÷ (1 + rate), rounded to the paisa; any 1-paisa drift goes to the round-off line. | Keeps the halves equal and every figure reproducible. |
