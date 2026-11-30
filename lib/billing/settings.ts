@@ -10,7 +10,13 @@ export const BILLING_IGST_ENABLED = "billing.igstEnabled";
 /// Round the grand total to the nearest rupee with an explicit "Round off" line (G03).
 export const BILLING_ROUND_TO_RUPEE = "billing.roundToRupee";
 
+/// Cash from one patient on one day may not reach this many rupees (PAY01 "statutory
+/// cash aggregation checks"; Income-tax Act s.269ST bars receiving ₹2,00,000 or more in
+/// cash from one person in a day). The desk is stopped before it records the payment.
+export const BILLING_CASH_DAILY_LIMIT = "billing.cashDailyLimit";
+
 export const BILLING_SETTING_DEFAULTS: Record<string, unknown> = {
   [BILLING_IGST_ENABLED]: false,
   [BILLING_ROUND_TO_RUPEE]: true,
+  [BILLING_CASH_DAILY_LIMIT]: 200000,
 };

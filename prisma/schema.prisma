@@ -179,6 +179,11 @@ model Lead {
   credits             PatientCredit[]
   intakeResponses     IntakeResponse[]
   treatmentPlans      TreatmentPlan[]
+  // Money (§3.4). RESTRICT, never cascade: deleting or merging a lead must not take a
+  // patient's payments or prepaid history with it (ENO08, G02).
+  payments            PaymentSource[]
+  prepaidRecords      PrepaidRecord[]
+  deliveryOrders      EmiDeliveryOrder[]
 
   @@index([status])
   @@index([phone])
@@ -872,6 +877,12 @@ model Branch {
   upiId             String?
   qrImage           Bytes? // Razorpay/UPI QR PNG bytes (stored here so it survives redeploys)
 
+  // The legal entity (GSTIN) this branch bills and collects under (§3.4 ENO13). Two
+  // branches share money scope ONLY if they share an entity — the same CARA name with
+  // a different GSTIN is a different scope (PKG12).
+  billingEntityId String?
+  billingEntity   BillingEntity? @relation(fields: [billingEntityId], references: [id], onDelete: Restrict)
+
   // Branch manager (a staff login). SetNull so deleting the user doesn't drop the branch.
   managerId String?
   manager   User?   @relation("BranchManager", fields: [managerId], references: [id], onDelete: SetNull)
@@ -899,6 +910,7 @@ model Branch {
   postSalesJourneys     PostSalesJourney[]   @relation("JourneyBranch")
   adSpend               AdSpend[]            @relation("AdSpendBranch")
   billingPrices         BillingBranchPrice[]
+  paymentsCollected     PaymentSource[]
 
   // ── Scheduling (§3.2) ──
   hours              BranchHours[]
@@ -2445,4 +2457,271 @@ model BillingBranchPrice {
   createdAt     DateTime    @default(now())
 
   @@index([itemId, branchId, effectiveFrom])
+}
+
+/// A legal entity that bills and collects (§3.4 ENO13, PC01, PKG12): one GSTIN, one
+/// state, one invoice series. Branches point at it. Money never crosses entities without
+/// an approved transfer, even when the brand name is the same.
+model BillingEntity {
+  id           String   @id @default(cuid())
+  /// Short code, also the invoice series prefix — e.g. "CHPL-MH".
+  code         String   @unique
+  legalName    String
+  gstin        String   @unique
+  /// GST state code (first two digits of the GSTIN), e.g. "27" Maharashtra.
+  stateCode    String
+  stateName    String
+  addressLine1 String?
+  addressLine2 String?
+  city         String?
+  pincode      String?
+  active       Boolean  @default(true)
+  createdById  String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  branches       Branch[]
+  payments       PaymentSource[]
+  prepaidRecords PrepaidRecord[]
+  deliveryOrders EmiDeliveryOrder[]
+}
+
+/// A configured EMI lender (§3.4 PAY08) — Bajaj EMI, Arthsutra, Fatakpay …
+model EmiPartner {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  deliveryOrders EmiDeliveryOrder[]
+}
+
+/// A file kept as evidence for money: a lender's Delivery Order, a POS slip, a bank
+/// screenshot. In the database (size-capped) like intake photos, served only through a
+/// session- and capability-gated route.
+model BillingAttachment {
+  id           String   @id @default(cuid())
+  /// emi_do | payment_proof
+  kind         String
+  fileName     String
+  mime         String
+  size         Int
+  bytes        Bytes
+  uploadedById String?
+  createdAt    DateTime @default(now())
+
+  deliveryOrders EmiDeliveryOrder[]
+  payments       PaymentSource[]
+}
+
+/// A lender-issued Delivery Order (§3.4 PAY08). Its VERIFICATION — not a loan approval,
+/// not the lender's later bank deposit — is what confirms the financed amount for
+/// invoice cover. Verifying creates exactly one PaymentSource (mode emi). A pending DO
+/// may be replaced by a revision; a verified one is final here (a later lender change is
+/// an Accounts exception).
+model EmiDeliveryOrder {
+  id              String            @id @default(cuid())
+  partnerId       String
+  partner         EmiPartner        @relation(fields: [partnerId], references: [id], onDelete: Restrict)
+  doNumber        String
+  revision        Int               @default(1)
+  leadId          String
+  lead            Lead              @relation(fields: [leadId], references: [id], onDelete: Restrict)
+  entityId        String
+  entity          BillingEntity     @relation(fields: [entityId], references: [id], onDelete: Restrict)
+  branchId        String
+  /// The DO's own transaction date — the grouping date if it funds an advance (PC02).
+  doDate          DateTime          @db.Date
+  currency        String            @default("INR")
+  financedAmount  Decimal           @db.Decimal(14, 2)
+  /// Any service/use restriction the DO states. Kept with the source (PC02).
+  useRestrictions String?
+  /// advance | direct — what the confirmed money will be used for.
+  purpose         String            @default("direct")
+  payerName       String
+  attachmentId    String
+  attachment      BillingAttachment @relation(fields: [attachmentId], references: [id], onDelete: Restrict)
+  /// pending | verified | rejected | superseded
+  status          String            @default("pending")
+  verifiedById    String?
+  verifiedAt      DateTime?
+  rejectedReason  String?
+  idempotencyKey  String            @unique
+  createdById     String?
+  createdAt       DateTime          @default(now())
+
+  payment PaymentSource?
+
+  @@unique([partnerId, doNumber, revision])
+  @@index([status])
+  @@index([leadId])
+}
+
+/// One payment from (or on behalf of) a patient (§3.4 PAY01, PAY02, PC02). Append-only
+/// in substance: its amount, mode and original date never change; status moves forward
+/// (pending → confirmed | failed | rejected) and a later reversal is a ledger event.
+///
+/// `businessDate` is the ORIGINAL transaction date in IST — the POS success date, the
+/// bank-evidenced received date, the DO date — never the day someone verified it or the
+/// day the bank settled it. It is what groups advances into daily prepaid records.
+/// Confirmation (may this money cover a bill?) and settlement (has it reached CARA's
+/// bank?) are separate statuses: a successful POS or verified DO covers a bill today
+/// while settlement is still pending (PAY13).
+model PaymentSource {
+  id                     String             @id @default(cuid())
+  leadId                 String
+  lead                   Lead               @relation(fields: [leadId], references: [id], onDelete: Restrict)
+  entityId               String
+  entity                 BillingEntity      @relation(fields: [entityId], references: [id], onDelete: Restrict)
+  /// The collecting branch.
+  branchId               String
+  branch                 Branch             @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  currency               String             @default("INR")
+  /// cash | card_pos | upi | bank_transfer | emi
+  mode                   String
+  /// advance (→ a daily prepaid record) | direct (→ applied straight to a bill)
+  purpose                String
+  amount                 Decimal            @db.Decimal(14, 2)
+  /// Who paid — may differ from the patient (a parent, a spouse).
+  payerName              String
+  payerRelation          String?
+  businessDate           DateTime           @db.Date
+  /// Terminal / UTR / UPI / receipt reference as the provider printed it.
+  reference              String?
+  /// entity + mode + normalised reference, so one provider reference is one payment.
+  referenceKey           String?            @unique
+  /// pending | confirmed | failed | rejected
+  status                 String             @default("pending")
+  /// cash | bank_verified | pos_successful | emi_do — what confirmed it.
+  basis                  String?
+  evidenceNote           String?
+  attachmentId           String?
+  attachment             BillingAttachment? @relation(fields: [attachmentId], references: [id], onDelete: Restrict)
+  emiDoId                String?            @unique
+  emiDo                  EmiDeliveryOrder?  @relation(fields: [emiDoId], references: [id], onDelete: Restrict)
+  recordedById           String?
+  recordedAt             DateTime           @default(now())
+  confirmedById          String?
+  confirmedAt            DateTime?
+  rejectedReason         String?
+  /// not_applicable (cash, bank-verified) | pending (POS, EMI) | settled
+  settlementStatus       String             @default("not_applicable")
+  expectedSettlementDate DateTime?          @db.Date
+  settledAt              DateTime?
+  idempotencyKey         String             @unique
+
+  portions FundingPortion[]
+
+  @@index([leadId, status])
+  @@index([status, mode])
+  @@index([businessDate])
+}
+
+/// A disjoint slice of a confirmed payment, given one purpose (§3.4 PAY01 "every
+/// confirmed rupee has one disposition"). An advance portion belongs to a daily prepaid
+/// record; a direct portion waits to be applied to a bill. Portions of one source never
+/// sum past the source.
+model FundingPortion {
+  id        String         @id @default(cuid())
+  sourceId  String
+  source    PaymentSource  @relation(fields: [sourceId], references: [id], onDelete: Restrict)
+  /// advance | direct
+  purpose   String
+  amount    Decimal        @db.Decimal(14, 2)
+  recordId  String?
+  record    PrepaidRecord? @relation(fields: [recordId], references: [id], onDelete: Restrict)
+  createdAt DateTime       @default(now())
+
+  entries LedgerEntry[]
+
+  @@index([sourceId])
+  @@index([recordId])
+}
+
+/// The internal, digital prepaid record (§3.4 PC01): ONE per patient, per IST payment
+/// date, per legal entity (GSTIN), per currency — enforced by the unique key, so two
+/// cashiers confirming the same patient's money at once still share one record. Not a
+/// card, not a printout, no tax fields (PC07). Its balance is never stored: it is derived
+/// from the ledger entries of its portions.
+model PrepaidRecord {
+  id           String        @id @default(cuid())
+  leadId       String
+  lead         Lead          @relation(fields: [leadId], references: [id], onDelete: Restrict)
+  entityId     String
+  entity       BillingEntity @relation(fields: [entityId], references: [id], onDelete: Restrict)
+  currency     String        @default("INR")
+  businessDate DateTime      @db.Date
+  createdAt    DateTime      @default(now())
+
+  portions   FundingPortion[]
+  entries    LedgerEntry[]
+  quoteLinks PrepaidQuoteLink[]
+
+  @@unique([leadId, entityId, currency, businessDate])
+  @@index([leadId])
+}
+
+/// An optional business reference from a prepaid record to a quote (§3.4 PC05). Purely
+/// informational: adding or removing it moves, reserves and locks no money.
+model PrepaidQuoteLink {
+  id          String        @id @default(cuid())
+  recordId    String
+  record      PrepaidRecord @relation(fields: [recordId], references: [id], onDelete: Restrict)
+  quoteId     String
+  createdById String?
+  createdAt   DateTime      @default(now())
+  removedById String?
+  removedAt   DateTime?
+
+  @@index([recordId])
+}
+
+/// Money temporarily reserved for ONE operation — an invoice being finalized, a refund
+/// under review, a dispute (§3.4 G04, PC04). Only that operation can use it. The
+/// operation key makes placing it idempotent: a retry returns the same hold.
+model BillingHold {
+  id           String    @id @default(cuid())
+  operationKey String    @unique
+  leadId       String
+  /// invoice | refund | dispute | check
+  purpose      String
+  refType      String?
+  refId        String?
+  /// active | released | consumed
+  status       String    @default("active")
+  createdById  String?
+  createdAt    DateTime  @default(now())
+  closedAt     DateTime?
+
+  entries LedgerEntry[]
+}
+
+/// The prepaid ledger (§3.4 PAY05, G02, G04). Append-only, one row per movement on one
+/// funding portion:
+///   credit  — confirmed advance money added at full face value (no GST — INV08)
+///   hold    — reserved for a BillingHold;  release — that reservation given back
+///   redeem  — used to settle a bill (from a hold, or directly)
+///   refund  — returned to the patient;     reverse — a confirmed payment undone
+/// available = credit − reverse − refund − redeem − (hold − release − redeem-from-hold),
+/// and is never allowed below zero.
+model LedgerEntry {
+  id          String         @id @default(cuid())
+  recordId    String
+  record      PrepaidRecord  @relation(fields: [recordId], references: [id], onDelete: Restrict)
+  portionId   String
+  portion     FundingPortion @relation(fields: [portionId], references: [id], onDelete: Restrict)
+  kind        String
+  amount      Decimal        @db.Decimal(14, 2)
+  holdId      String?
+  hold        BillingHold?   @relation(fields: [holdId], references: [id], onDelete: Restrict)
+  refType     String?
+  refId       String?
+  reason      String?
+  createdById String?
+  createdAt   DateTime       @default(now())
+
+  @@index([recordId])
+  @@index([portionId])
+  @@index([holdId])
 }

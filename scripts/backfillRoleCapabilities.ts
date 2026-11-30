@@ -61,6 +61,11 @@ const NEW_CAPABILITIES: Capability[] = [
   "appointments.refund",
   // Personal calendar, 2026-11-20 (also granted by migration personal_calendar).
   "calendar.viewOthers",
+  // Billing (§3.4), 2026-11-30.
+  "billing.prepaid.view",
+  "billing.payment.record",
+  "billing.payment.verify",
+  "billing.emi.verify",
 ];
 
 /// Every capability that now gates a top-level route. A customised role missing one of

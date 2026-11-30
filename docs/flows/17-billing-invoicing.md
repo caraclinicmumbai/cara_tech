@@ -94,3 +94,99 @@ copied (they need the Phase 4 package master).
   change in `validateVersion`.
 - Not yet on production: needs `migrate deploy` (automatic on Railway) and, if wanted,
   `APPLY=1 npm run seed:billing-items` against prod.
+
+## Phase 2 — Payments and the digital prepaid ledger (built, `dev`)
+
+### Trigger
+
+The desk opens a patient's money from Sidebar → **Payments** (`/billing/payments`, find the
+patient) or from the **Payments & prepaid** card on the lead page, and takes a payment, an
+advance or an EMI Delivery Order. Accounts works the same Payments page.
+
+### Step by step
+
+1. **Billing entities first** (`/billing/entities`, `billing.master`). An entity is one
+   GSTIN (format, state code and check character validated). Every branch must point at
+   one before it can take money — the entity decides whose money is whose. Once money is
+   recorded, an entity's GSTIN/code and a branch's entity are fixed.
+2. **Record a payment** (`billing.payment.record`): patient, collecting branch, purpose
+   (**advance** → prepaid record, or **direct** → waits for a bill), mode, amount, payer
+   (may differ from the patient), original date, reference, optional slip.
+   - **Cash** — confirmed on the spot. Refused when the patient's cash that day would reach
+     the s.269ST limit (₹2,00,000).
+   - **Card (POS)** — the cashier says what the terminal showed. *Successful* → confirmed
+     now, bank settlement pending (expected next day). *Failed* → kept for the trail, adds
+     nothing, and doesn't reserve the reference, so the retry can succeed.
+   - **UPI / bank transfer** — recorded **pending**. A screenshot or typed UTR is never
+     confirmation. Accounts verifies it (below).
+   - One provider reference = one payment (`referenceKey` unique per entity + mode). A
+     double-submitted form is one payment (idempotency key per form).
+3. **Accounts verifies a transfer** (`billing.payment.verify`): enters the date the bank
+   shows it arrived. That date — not today — is the grouping date, so a Monday transfer
+   checked on Tuesday credits Monday's record (PC02). Or **rejects** it with a reason
+   (which frees the reference for a genuine payment later).
+4. **EMI**: attach the lender's **Delivery Order** (PDF/image required, partner, DO number,
+   DO date, financed amount, restrictions). It covers nothing until someone with
+   `billing.emi.verify` ticks *readable / patient matches / amount matches* and verifies
+   it. Verification creates ONE confirmed EMI payment for the financed amount (basis
+   `emi_do`), lender settlement pending. The same DO can't be attached twice; a lender
+   revision may replace a still-pending DO (revision 2, the old one *superseded*).
+5. **Confirmation gives each rupee one disposition** (PAY01): an advance becomes a credit
+   on the **daily prepaid record** for (patient, IST payment date, entity, currency) —
+   created on first use, unique by key, so simultaneous confirmations share one record.
+   A direct payment becomes a portion waiting for an invoice (Phase 3).
+6. **The ledger** (`LedgerEntry`, append-only, per funding portion): credit, hold,
+   release, redeem, refund, reverse. Balances are derived, never stored. A **hold**
+   reserves chosen amounts from chosen records for one operation (operation key =
+   idempotent); only that operation can **redeem** it; **release** gives it back.
+   Writers lock records `FOR UPDATE` in id order, so two bills racing for the last
+   ₹8,000 serialise and the second is told it's gone. Holds refuse money of another
+   patient or another GSTIN.
+7. **Patient money page** (`/billing/patients/[leadId]`): available per GSTIN, take a
+   payment, items waiting for confirmation (with Accounts' verify/reject inline), each
+   daily record with its lines and received / used / held / available, bill payments
+   waiting for an invoice, history. No GST, no print button — it's an internal record.
+8. **Lead safety (ENO08)**: a lead with any payment or DO can't be permanently deleted or
+   auto-merged; financial rows are `ON DELETE RESTRICT`.
+
+### Key files
+
+| File | Role |
+|---|---|
+| `lib/billing/ledger.ts` | Balances, `getOrCreateRecord`, `creditAdvance`, `placeHold` / `releaseHold` / `redeemHold` |
+| `lib/billing/payments.ts` | Record / verify / reject payments, DO attach / verify / reject, `patientMoney`, `paymentQueue`, `leadHasMoney` |
+| `lib/billing/entities.ts` | Entities + GSTIN validation, branch → entity, EMI partners |
+| `app/(dashboard)/billing/payments`, `patients/[leadId]`, `entities` | Screens; `billing/actions.ts` and `entities/actions.ts` re-check capabilities |
+| `app/api/billing/attachments/[id]` | DO / slip viewer, `billing.prepaid.view` only |
+| `components/billing/RecordPaymentForm.tsx`, `PaymentReview.tsx`, `EntitiesAdmin.tsx`, `LeadMoneyCard.tsx` | UI |
+| `prisma/migrations/20261130120000_billing_payments_prepaid`, `…120100_billing_emi_partners_seed` | Tables; Bajaj EMI, Arthsutra, Fatakpay seeded |
+
+### Configuration
+
+| What | Where | Default |
+|---|---|---|
+| New role **Accounts** | Users screen | prepaid.view, payment.record, payment.verify, emi.verify, audit.view; lands on `/billing/payments` |
+| `billing.prepaid.view` | Hierarchy | front desk, telecaller, telecalling head, branch manager, sales head, accounts |
+| `billing.payment.record` | Hierarchy | front desk, branch manager, accounts |
+| `billing.payment.verify`, `billing.emi.verify` | Hierarchy | accounts (+ admin) |
+| Cash limit per patient per day | `billing.cashDailyLimit` | 200000 (refused at or above) |
+| Attachment size | `lib/billing/payments.ts`; `next.config.ts` server-action body | 5 MB; 6 MB |
+
+### Limitations
+
+- Holds and redemption exist in the service and are tested, but nothing redeems prepaid
+  money from a screen yet — invoices (Phase 3) are the first consumer.
+- Direct (bill) payments sit as "waiting for an invoice" until Phase 3 applies them.
+- Bank-settlement matching for POS/EMI (fees, actual bank date) is Phase 6; the queue
+  lists what's awaiting settlement but there's no "match" action yet.
+- A DO changed by the lender **after** verification can't be revised here — it's an
+  Accounts exception (Phase 5/6).
+- No reversals/chargebacks, refunds, or date corrections yet (Phase 5).
+- Optional quote ↔ prepaid record links exist in the schema (`PrepaidQuoteLink`) but have
+  no screen yet.
+- A reviewed merge of two leads that both hold money isn't built — such merges are
+  refused (Phase 7).
+- **On production deploy**: migrations run automatically; then run
+  `BACKFILL_APPLY=1 npm run backfill:capabilities` so roles with customised permissions
+  get the new billing capabilities; create the billing entities and point each branch at
+  one before anyone takes money.

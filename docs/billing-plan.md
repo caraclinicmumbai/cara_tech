@@ -57,7 +57,7 @@ T10, T15, P11, UC I01.
 - Capability `billing.master` (Admin by default). Settings: IGST profile (off),
   round-to-rupee (on).
 
-### Phase 2 — Billing entities, payments and the digital prepaid ledger
+### Phase 2 — Billing entities, payments and the digital prepaid ledger ✅ built on `dev`
 PC01–PC07, PAY01–PAY06, PAY09, PAY16, ENO11, ENO13, ENO15, G01, G04, G05; P01–P10, T25–T27,
 D02, D05.
 - `BillingEntity` (legal name, GSTIN, state, invoice series) linked from `Branch`.
@@ -121,6 +121,10 @@ PKG12, PC08, ENO08, ENO19, ENO20, NFR01–06; D06, X09, X18–X22.
 | D5 | Inclusive line, no discount | Taxable value = listed gross ÷ (1 + rate), rounded to the paisa; any 1-paisa drift goes to the round-off line. | Keeps the halves equal and every figure reproducible. |
 | D6 | Products' price mode | Must be Exclusive (validation), per the launch master rule in BIL07. | Can be relaxed by Admin later if CARA approves. |
 | D7 | Who maintains masters | New capability `billing.master`, granted to CRM Admin only by default; grant it to others in Hierarchy. | PRD: "authorized Admin". |
+| D9 | Who verifies money | New role **Accounts** (bank/UPI verification, DO verification). Cash and a Successful POS are confirmed by the desk that records them. DO verification is its own capability so it can be given to a cashier deliberately. | PAY02, PAY08 and the PRD's Cashier/Accounts split. |
+| D10 | Statutory cash check | Refuse cash that would take one patient's cash on one day to ₹2,00,000 or more (setting `billing.cashDailyLimit`). | PAY01; Income-tax Act s.269ST. |
+| D11 | Lender changes a DO after verification | Not editable here — an Accounts exception (later phase). Before verification a revision replaces the pending DO. | D05: one DO can never fund twice. |
+| D12 | Leads with money | Can't be permanently deleted or auto-merged. | ENO08; financial retention outranks erasure. |
 | D8 | Invoice number format (Phase 3) | `<entity series>/<FY>/<6-digit serial>`, e.g. `CHPL-MH/26-27/000123`, ≤ 16 chars, one series per GSTIN per financial year, gaps never reused. | Rule 46 (≤16 chars, unique per FY). |
 
 ## Decisions only CARA can make (needed before go-live, not before building)

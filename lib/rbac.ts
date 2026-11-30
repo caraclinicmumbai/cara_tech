@@ -16,6 +16,9 @@ export const ROLES = [
   "doctor",
   "ot_team",
   "post_sales_consultant",
+  // Accounts (§3.4): verifies bank transfers and EMI Delivery Orders, and later matches
+  // settlements and reviews refunds. Works in /billing — no sales lead list, no calls.
+  "accounts",
   "crm_admin",
 ] as const;
 
@@ -30,6 +33,7 @@ export const ROLE_LABELS: Record<Role, string> = {
   doctor: "Doctor / Surgeon",
   ot_team: "OT Team",
   post_sales_consultant: "Post-Sales Consultant",
+  accounts: "Accounts",
   crm_admin: "CRM Admin",
 };
 
@@ -153,6 +157,17 @@ export const CAPABILITIES = [
   // crm_admin's wildcard until someone is given it in Hierarchy. CRM admin alone never
   // implies the money capabilities that later phases add (ENO03).
   "billing.master",
+  // `prepaid.view` = see a patient's payments, daily prepaid records and the payments
+  // desk. `payment.record` = take money at the desk: cash and a Successful POS are
+  // confirmed by the person recording them; UPI / bank transfers are recorded as pending;
+  // attach an EMI Delivery Order. `payment.verify` = Accounts confirms a transfer by
+  // finding it in the bank, or rejects a claim. `emi.verify` = check a lender's DO and
+  // accept its financed amount — separate, because the PRD lets a cashier verify DOs
+  // "only if assigned that permission".
+  "billing.prepaid.view",
+  "billing.payment.record",
+  "billing.payment.verify",
+  "billing.emi.verify",
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -274,7 +289,13 @@ export const CAPABILITY_GROUPS: {
   {
     key: "billing",
     label: "Billing",
-    capabilities: [{ key: "billing.master", label: "Maintain service/product price & tax master" }],
+    capabilities: [
+      { key: "billing.master", label: "Maintain price & tax master, entities, EMI partners" },
+      { key: "billing.prepaid.view", label: "View patient payments & prepaid records" },
+      { key: "billing.payment.record", label: "Take payments (cash, POS, UPI/bank, EMI DO)" },
+      { key: "billing.payment.verify", label: "Verify bank/UPI payments (Accounts)" },
+      { key: "billing.emi.verify", label: "Verify EMI Delivery Orders" },
+    ],
   },
 ];
 
@@ -302,6 +323,10 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "appointments.view",
     "appointments.book",
     "appointments.checkin",
+    // The front desk is the cashier (§3.4): takes cash and card, records transfers for
+    // Accounts to verify, attaches EMI DOs.
+    "billing.prepaid.view",
+    "billing.payment.record",
   ],
   telecaller: [
     "leads.view",
@@ -329,6 +354,8 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "appointments.book",
     "appointments.viewAllBranches",
     "appointments.bookAnyBranch",
+    // Counsellors see what the patient has paid — not take it.
+    "billing.prepaid.view",
   ],
   telecalling_head: [
     "leads.view",
@@ -361,6 +388,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "appointments.book",
     "appointments.viewAllBranches",
     "appointments.bookAnyBranch",
+    "billing.prepaid.view",
   ],
   branch_manager: [
     "leads.view",
@@ -409,6 +437,8 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "appointments.bookAnyBranch",
     "appointments.viewIntake",
     "appointments.refund",
+    "billing.prepaid.view",
+    "billing.payment.record",
   ],
   sales_head: [
     "leads.view",
@@ -452,6 +482,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "appointments.bookAnyBranch",
     "appointments.approveLeave",
     "appointments.refund",
+    "billing.prepaid.view",
   ],
 
   // ── The post-sales / clinical roles (§post-sales). Note what is ABSENT from all
@@ -482,6 +513,13 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "appointments.viewIntake",
     "appointments.verifyIntake",
   ],
+  accounts: [
+    "billing.prepaid.view",
+    "billing.payment.record",
+    "billing.payment.verify",
+    "billing.emi.verify",
+    "audit.view",
+  ],
 };
 
 /// The built-in DEFAULT matrix — the fallback used when a role has no admin override
@@ -496,6 +534,7 @@ export const ROLE_CAPABILITIES: Record<Role, ReadonlySet<Capability>> = {
   doctor: new Set(CAPS.doctor),
   ot_team: new Set(CAPS.ot_team),
   post_sales_consultant: new Set(CAPS.post_sales_consultant),
+  accounts: new Set(CAPS.accounts),
   crm_admin: new Set(CAPABILITIES), // super-user
 };
 
@@ -582,6 +621,8 @@ export function routeCapability(pathname: string): Capability | null {
   if (pathname.startsWith("/calls")) return "calls.view";
   if (pathname.startsWith("/quotes")) return "quotes.view";
   if (pathname.startsWith("/billing/items")) return "billing.master";
+  if (pathname.startsWith("/billing/entities")) return "billing.master";
+  if (pathname.startsWith("/billing")) return "billing.prepaid.view";
   return null;
 }
 
@@ -599,7 +640,11 @@ export const NO_ACCESS_PATH = "/no-access";
 /// which is what keeps the guard loop-free.
 export function landingPath(role: string | undefined | null): string {
   const preferred =
-    role === "doctor" || role === "ot_team" || role === "post_sales_consultant" ? "/post-sales" : "/leads";
+    role === "doctor" || role === "ot_team" || role === "post_sales_consultant"
+      ? "/post-sales"
+      : role === "accounts"
+        ? "/billing/payments"
+        : "/leads";
   const cap = routeCapability(preferred);
   if (cap && !can(role, cap)) return NO_ACCESS_PATH;
   return preferred;

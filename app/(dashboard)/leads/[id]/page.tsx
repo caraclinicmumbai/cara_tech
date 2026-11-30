@@ -36,6 +36,7 @@ import { RecordViewLogger } from "@/components/RecordViewLogger";
 import { LeadQueueNav } from "@/components/LeadQueueNav";
 import { getLeadCampaign } from "@/lib/campaigns/enrollments";
 import { LeadCampaignCard } from "@/components/LeadCampaignCard";
+import { LeadMoneyCard } from "@/components/billing/LeadMoneyCard";
 import { LeadComments } from "@/components/LeadComments";
 import { LeadFlagsField } from "@/components/LeadFlagsField";
 import { getBoolSetting } from "@/lib/settings";
@@ -612,6 +613,8 @@ export default async function LeadDetailPage({
         <h2 className="text-lg font-semibold">Change history</h2>
         <AuditTable entries={changeHistory} />
       </section>
+
+      {can(viewer.role, "billing.prepaid.view") && <LeadMoneyCard leadId={lead.id} />}
 
       {canViewQuotes && (
         <section className="space-y-4">

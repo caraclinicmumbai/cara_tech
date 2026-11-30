@@ -27,6 +27,7 @@ import { cancelScheduledCalls } from "@/lib/queue";
 import { writeAudit, auditLeadFieldUpdate, auditLeadFieldChanges } from "@/lib/audit";
 import { logger } from "@/lib/logger";
 import { syncLeadRemark } from "@/lib/leadRemarks";
+import { leadHasMoney } from "@/lib/billing/payments";
 
 const TAG_MAX = 120;
 const REMARK_MAX = 500;
@@ -324,6 +325,12 @@ export async function mergeDuplicateLead(
   }
   const original = dup.duplicateOf;
   const originalId = original.id;
+  // A duplicate holding payments or prepaid money is not merged automatically: combining
+  // two people's balances on a phone match alone is exactly what ENO08/ENO11 forbid. The
+  // money stays on its own record until a reviewed merge exists.
+  if (await leadHasMoney(dup.id)) {
+    return { ok: false, error: "This lead has payments recorded against it — it can't be merged automatically. Ask Accounts." };
+  }
 
   // Ownership after a merge belongs to the counsellor who was already working the
   // patient — the ORIGINAL's owner (§3.1.1). The re-enquiry that came in as this
@@ -454,6 +461,11 @@ export async function permanentlyDeleteLead(leadId: string): Promise<{ ok: boole
   const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { deletedAt: true, name: true, phone: true } });
   if (!lead) return { ok: false, error: "Lead not found" };
   if (!lead.deletedAt) return { ok: false, error: "Move the lead to trash first" };
+  // Financial records must outlive the lead (ENO08, G02): payments, prepaid history and
+  // EMI DOs are retained even under an erasure request, so the lead stays in the trash.
+  if (await leadHasMoney(leadId)) {
+    return { ok: false, error: "This lead has payment records, which must be kept — it can stay in the trash but can't be permanently deleted" };
+  }
 
   // Right-to-erasure (§compliance C3): delete the actual call recordings at the provider
   // BEFORE we drop the DB rows — otherwise the audio lingers on the provider with no

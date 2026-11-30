@@ -1,0 +1,226 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { requireCapability } from "@/lib/authz";
+import { can } from "@/lib/rbac";
+import { prisma } from "@/lib/prisma";
+import { istDateKey, formatIst } from "@/lib/datetime";
+import { patientMoney, MODE_LABELS, BASIS_LABELS, type PaymentLine } from "@/lib/billing/payments";
+import { RecordPaymentForm } from "@/components/billing/RecordPaymentForm";
+import { VerifyTransfer, VerifyDo } from "@/components/billing/PaymentReview";
+
+export const dynamic = "force-dynamic";
+
+// One patient's money (§3.4 G08 patient view, PC07): confirmed payments by date, the
+// daily prepaid records with what's available / held / used, bill payments waiting for
+// an invoice, and anything still waiting for Accounts. No GST appears on a prepaid record
+// and there is no card to print — it's an internal record (PC07, INV08).
+
+function inr(v: string | number): string {
+  return `₹${Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+const STATUS_BADGE: Record<string, string> = {
+  confirmed: "cara-badge cara-badge-success",
+  pending: "cara-badge cara-badge-warning",
+  failed: "cara-badge",
+  rejected: "cara-badge cara-badge-danger",
+  verified: "cara-badge cara-badge-success",
+  superseded: "cara-badge",
+};
+
+function Line({ l }: { l: PaymentLine }) {
+  return (
+    <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+      <span>
+        {MODE_LABELS[l.mode] ?? l.mode} <strong>{inr(l.amount)}</strong>
+        {l.reference && <span className="cara-note font-mono"> · {l.reference}</span>}
+        <span className="cara-note">
+          {" "}
+          · paid by {l.payerName}
+          {l.payerRelation && l.payerRelation !== "self" ? ` (${l.payerRelation})` : ""} · {l.branchName}
+        </span>
+      </span>
+      <span className="cara-note">
+        {l.basis ? BASIS_LABELS[l.basis] : ""}
+        {l.settlementStatus === "pending" && " · bank settlement pending"}
+        {l.attachmentId && (
+          <>
+            {" · "}
+            <a className="underline" href={`/api/billing/attachments/${l.attachmentId}`} target="_blank" rel="noreferrer">
+              proof
+            </a>
+          </>
+        )}
+      </span>
+    </div>
+  );
+}
+
+export default async function PatientMoneyPage({ params }: { params: Promise<{ leadId: string }> }) {
+  const user = await requireCapability("billing.prepaid.view");
+  const { leadId } = await params;
+  const money = await patientMoney(leadId);
+  if (!money) notFound();
+
+  const canRecord = can(user.role, "billing.payment.record");
+  const canVerify = can(user.role, "billing.payment.verify");
+  const canVerifyDo = can(user.role, "billing.emi.verify");
+  const today = istDateKey(new Date());
+
+  const [branches, partners, me] = await Promise.all([
+    prisma.branch.findMany({ where: { active: true }, orderBy: { name: "asc" }, select: { id: true, name: true, billingEntity: { select: { code: true, active: true } } } }),
+    prisma.emiPartner.findMany({ where: { active: true }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
+    user.id ? prisma.user.findUnique({ where: { id: user.id }, select: { branchId: true } }) : null,
+  ]);
+  const canSeeLead = can(user.role, "leads.view");
+  const pendingDos = money.deliveryOrders.filter((d) => d.status === "pending");
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="space-y-1">
+          <Link href="/billing/payments" className="cara-note underline">
+            ← Payments
+          </Link>
+          <div className="cara-eyebrow">Patient money</div>
+          <h1 className="cara-title">{money.name}</h1>
+          <p className="cara-note">
+            {money.phone}
+            {canSeeLead && (
+              <>
+                {" · "}
+                <Link href={`/leads/${leadId}`} className="underline">
+                  Open lead
+                </Link>
+              </>
+            )}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-3">
+          {money.availableByEntity.length === 0 ? (
+            <div className="cara-stat">
+              <div className="cara-label">Prepaid available</div>
+              <div className="cara-stat-value">{inr(0)}</div>
+            </div>
+          ) : (
+            money.availableByEntity.map((e) => (
+              <div key={e.entityCode} className="cara-stat">
+                <div className="cara-label">Prepaid available · {e.entityCode}</div>
+                <div className="cara-stat-value">{inr(e.available)}</div>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+
+      {canRecord && (
+        <div className="cara-card space-y-3 p-5">
+          <div className="cara-sec-hd">Take a payment</div>
+          <RecordPaymentForm
+            leadId={leadId}
+            patientName={money.name}
+            today={today}
+            defaultBranchId={me?.branchId ?? null}
+            partners={partners}
+            branches={branches.map((b) => ({ id: b.id, name: b.name, entityCode: b.billingEntity?.active ? b.billingEntity.code : null }))}
+          />
+        </div>
+      )}
+
+      {(money.pending.length > 0 || pendingDos.length > 0) && (
+        <div className="cara-card space-y-3 p-5">
+          <div className="cara-sec-hd">Waiting for confirmation</div>
+          <p className="cara-note">Nothing here is money yet — it can&apos;t be used or covered until it&apos;s confirmed.</p>
+          {money.pending.map((l) => (
+            <div key={l.id} className="space-y-1 border-t border-black/10 pt-2 dark:border-white/10">
+              <Line l={l} />
+              <div className="cara-note">
+                Claimed date {l.businessDate} · recorded {formatIst(l.recordedAt)}
+                {l.evidenceNote ? ` · ${l.evidenceNote}` : ""}
+              </div>
+              {canVerify && <VerifyTransfer paymentId={l.id} leadId={leadId} claimedDate={l.businessDate} today={today} />}
+            </div>
+          ))}
+          {pendingDos.map((d) => (
+            <div key={d.id} className="space-y-1 border-t border-black/10 pt-2 dark:border-white/10">
+              <div className="text-sm">
+                EMI · {d.partnerName} DO <span className="font-mono">{d.doNumber}</span>
+                {d.revision > 1 && ` (rev ${d.revision})`} · <strong>{inr(d.financedAmount)}</strong>{" "}
+                <span className="cara-note">
+                  · DO date {d.doDate} · borrower {d.payerName} ·{" "}
+                  <a className="underline" href={`/api/billing/attachments/${d.attachmentId}`} target="_blank" rel="noreferrer">
+                    open DO
+                  </a>
+                </span>
+              </div>
+              {d.useRestrictions && <div className="cara-note">Restrictions: {d.useRestrictions}</div>}
+              {canVerifyDo && <VerifyDo doId={d.id} leadId={leadId} />}
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="cara-card space-y-3 p-5">
+        <div className="cara-sec-hd">Prepaid records</div>
+        <p className="cara-note">
+          One record per payment date and GSTIN. Same-day payments share a record whatever the mode; another day makes
+          another record. Any available balance can pay for any bill for this patient under the same GSTIN.
+        </p>
+        {money.records.length === 0 && <p className="cara-note">No advances yet.</p>}
+        {money.records.map((r) => (
+          <div key={r.id} className="space-y-2 border-t border-black/10 pt-3 dark:border-white/10">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div className="font-medium">
+                {r.businessDate} <span className="cara-note font-mono">· {r.entityCode}</span>
+              </div>
+              <div className="text-sm">
+                Received {inr(r.balance.credited)} · used {inr(r.balance.used)}
+                {Number(r.balance.held) > 0 && <> · on hold {inr(r.balance.held)}</>}
+                {Number(r.balance.refunded) > 0 && <> · refunded {inr(r.balance.refunded)}</>} ·{" "}
+                <strong>available {inr(r.balance.available)}</strong>
+              </div>
+            </div>
+            {r.lines.map((l) => (
+              <Line key={l.id} l={l} />
+            ))}
+          </div>
+        ))}
+      </div>
+
+      {money.directUnapplied.length > 0 && (
+        <div className="cara-card space-y-3 p-5">
+          <div className="cara-sec-hd">Bill payments waiting for an invoice</div>
+          <p className="cara-note">Confirmed money taken to pay a bill directly. It will be applied when the invoice is issued.</p>
+          {money.directUnapplied.map((d) => (
+            <div key={d.line.id} className="border-t border-black/10 pt-2 dark:border-white/10">
+              <Line l={d.line} />
+              <div className="cara-note">Paid {d.line.businessDate}</div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {(money.other.length > 0 || money.deliveryOrders.some((d) => d.status !== "pending")) && (
+        <div className="cara-card space-y-2 p-5">
+          <div className="cara-sec-hd">History</div>
+          {money.deliveryOrders
+            .filter((d) => d.status !== "pending")
+            .map((d) => (
+              <div key={d.id} className="text-sm">
+                <span className={STATUS_BADGE[d.status] ?? "cara-badge"}>{d.status}</span> EMI {d.partnerName} DO{" "}
+                <span className="font-mono">{d.doNumber}</span> rev {d.revision} · {inr(d.financedAmount)}
+                {d.rejectedReason && <span className="cara-note"> — {d.rejectedReason}</span>}
+              </div>
+            ))}
+          {money.other.map((l) => (
+            <div key={l.id} className="text-sm">
+              <span className={STATUS_BADGE[l.status] ?? "cara-badge"}>{l.status}</span> {MODE_LABELS[l.mode]} {inr(l.amount)} on {l.businessDate}
+              {l.reference && <span className="cara-note font-mono"> · {l.reference}</span>}
+              {l.rejectedReason && <span className="cara-note"> — {l.rejectedReason}</span>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
