@@ -219,7 +219,9 @@ function Funding({ bill, editable }: { bill: BillView; editable: boolean }) {
   const initial = Object.fromEntries(bill.funding.map((f) => [`${f.kind}:${f.id}`, f.amount]));
   const [amounts, setAmounts] = useState<Record<string, string>>(initial);
   const total = Number(bill.calc?.grandTotal ?? 0);
-  const chosen = Object.values(amounts).reduce((s, v) => s + (Number(v) || 0), 0);
+  // A replacement bill is paid first from the cancelled invoice's held money.
+  const held = Number(bill.correction?.applied ?? 0);
+  const chosen = held + Object.values(amounts).reduce((s, v) => s + (Number(v) || 0), 0);
   const left = Math.round((total - chosen) * 100) / 100;
   const rows = [
     ...bill.options,
@@ -229,7 +231,13 @@ function Funding({ bill, editable }: { bill: BillView; editable: boolean }) {
 
   return (
     <div className="space-y-3">
-      {rows.length === 0 && (
+      {bill.correction && (
+        <div className="text-sm">
+          Held from cancelled invoice <span className="font-mono">{bill.correction.invoiceNumber}</span>: <strong>{inr(bill.correction.applied)}</strong> applied
+          {Number(bill.correction.residual) > 0 && <span className="text-danger"> · {inr(bill.correction.residual)} not needed — it stays restricted for Accounts (no refund, no prepaid)</span>}
+        </div>
+      )}
+      {rows.length === 0 && !bill.correction && (
         <p className="cara-note">
           This patient has no available prepaid money or unused bill payment under {bill.entity.code}. Take a payment first.
         </p>
@@ -342,6 +350,13 @@ export function BillEditor({
 
   return (
     <div className="space-y-6">
+      {bill.correction && (
+        <div className="cara-callout cara-callout-warning text-sm">
+          Replacement for cancelled invoice <span className="font-mono">{bill.correction.invoiceNumber}</span>. The {inr(bill.correction.held)} it held pays this bill
+          first. A higher total needs the difference paid; a lower one leaves the rest restricted for Accounts. Fix what was wrong, then check
+          prices and discounts.
+        </div>
+      )}
       {bill.quote && (
         <div className="cara-callout cara-callout-info text-sm">
           Copied from quote “{bill.quote.treatment}” — quoted {bill.quote.totalPayable != null ? inr(bill.quote.totalPayable) : "—"}

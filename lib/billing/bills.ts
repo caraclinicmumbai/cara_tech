@@ -25,6 +25,7 @@ import { calculate, CalcError, type CalcResult, type CalcLineInput, type PriceMo
 import { billingCalcOptions, resolveItems } from "@/lib/billing/items";
 import { entityForBranch } from "@/lib/billing/entities";
 import { lockRecords, portionBalances, recordBalances, type Actor } from "@/lib/billing/ledger";
+import { directLeft, lockPortions } from "@/lib/billing/directFunds";
 import { MODE_LABELS } from "@/lib/billing/payments";
 import { recordInvoice } from "@/lib/invoices";
 import { randomUUID } from "node:crypto";
@@ -462,6 +463,8 @@ export type BillView = {
   approved: { by: string; reason: string } | null;
   blockers: string[];
   invoiceId: string | null;
+  /// For a replacement bill: the cancelled invoice and its restricted held money.
+  correction: { id: string; invoiceId: string; invoiceNumber: string; held: string; applied: string; residual: string } | null;
   createdById: string | null;
 };
 
@@ -470,16 +473,17 @@ async function fundingOptions(leadId: string, entityId: string, db: Db = prisma)
   const rb = await recordBalances(records.map((r) => r.id), db);
   const portions = await db.fundingPortion.findMany({
     where: { purpose: "direct", source: { leadId, entityId, status: "confirmed" } },
-    include: { source: true, applications: { select: { amount: true } } },
+    include: { source: true },
     orderBy: { createdAt: "asc" },
   });
+  const leftMap = await directLeft(portions.map((x) => x.id), db);
   const out: FundingOption[] = [];
   for (const r of records) {
     const a = rb.get(r.id)!.available;
     if (a.greaterThan(0)) out.push({ kind: "prepaid", id: r.id, label: `Prepaid record ${keyOfDateColumn(r.businessDate)}`, available: a.toFixed(2) });
   }
   for (const p of portions) {
-    const left = p.amount.minus(p.applications.reduce((s, x) => s.plus(x.amount), new D(0)));
+    const left = leftMap.get(p.id)!;
     if (left.greaterThan(0)) {
       out.push({
         kind: "direct",
@@ -571,8 +575,13 @@ export async function loadBill(previewId: string): Promise<BillView | null> {
     const o = options.find((x) => x.kind === f.kind && x.id === id);
     return { kind: f.kind, id, label: o?.label ?? (f.kind === "prepaid" ? "Prepaid record" : "Payment"), amount: f.amount.toFixed(2), available: o?.available ?? "0.00" };
   });
-  const fundedTotal = p.funding.reduce((s, f) => s.plus(f.amount), new D(0));
+  const correction = p.correctionId
+    ? await prisma.invoiceCorrection.findUnique({ where: { id: p.correctionId }, include: { heldFunds: true, invoice: { select: { id: true, number: true } } } })
+    : null;
+  const heldTotal = (correction?.heldFunds ?? []).reduce((s, h) => s.plus(h.amount), new D(0));
   const total = calc ? new D(calc.grandTotal) : new D(0);
+  const heldApplied = D.min(heldTotal, total);
+  const fundedTotal = p.funding.reduce((s, f) => s.plus(f.amount), new D(0)).plus(heldApplied);
   const needsApproval = !!calc && calc.lines.some((l) => new D(l.effectiveDiscountPct).greaterThan(limitPct));
   const approval = calc ? p.approvals.find((a) => a.calcHash === calc.hash) : undefined;
   let approvedBy: string | null = null;
@@ -588,6 +597,7 @@ export async function loadBill(previewId: string): Promise<BillView | null> {
     if (needsApproval && !approval) blockers.push(`A discount goes beyond ${limitPct}% of the approved price — needs approval from someone else`);
     if (!entity.invoicePrefix) blockers.push(`${entity.code} has no invoice prefix yet — set it under Billing entities`);
     for (const f of funding) if (new D(f.amount).greaterThan(f.available)) blockers.push(`Only ${rupees(f.available)} is available on ${f.label}`);
+    if (correction && correction.status !== "approved") blockers.push("The cancellation of the original invoice isn't approved");
     if (calc) {
       const diff = total.minus(fundedTotal);
       if (diff.greaterThan(0)) blockers.push(`${rupees(diff)} still to be paid`);
@@ -619,6 +629,16 @@ export async function loadBill(previewId: string): Promise<BillView | null> {
     blockers: [...new Set(blockers)],
     notes,
     invoiceId: p.invoice?.id ?? null,
+    correction: correction
+      ? {
+          id: correction.id,
+          invoiceId: correction.invoice.id,
+          invoiceNumber: correction.invoice.number,
+          held: heldTotal.toFixed(2),
+          applied: heldApplied.toFixed(2),
+          residual: heldTotal.minus(heldApplied).toFixed(2),
+        }
+      : null,
     createdById: p.createdById,
   };
 }
@@ -654,15 +674,28 @@ export async function issueInvoice(input: { previewId: string; expectedHash: str
         const { calc } = await calcBill(p.id, tx);
         if (!calc || calc.hash !== input.expectedHash || calc.hash !== p.calcHash) throw new BillingError("The bill changed since you reviewed it — check the total again");
         const total = new D(calc.grandTotal);
-        const funded = p.funding.reduce((s, f) => s.plus(f.amount), new D(0));
-        // The full-payment gate (INV07, T16): applied sources equal the total exactly.
+        // A replacement (INV11) is paid FIRST from its correction's restricted hold.
+        let correction: Prisma.InvoiceCorrectionGetPayload<{ include: { heldFunds: true; invoice: { select: { number: true } } } }> | null = null;
+        if (p.correctionId) {
+          await tx.$queryRaw`SELECT id FROM "InvoiceCorrection" WHERE id = ${p.correctionId} FOR UPDATE`;
+          correction = await tx.invoiceCorrection.findUniqueOrThrow({
+            where: { id: p.correctionId },
+            include: { heldFunds: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] }, invoice: { select: { number: true } } },
+          });
+          if (correction.status !== "approved") throw new BillingError(correction.status === "reissued" ? "The replacement was already issued" : "The cancellation isn't approved");
+        }
+        const heldTotal = (correction?.heldFunds ?? []).reduce((s, h) => s.plus(h.amount), new D(0));
+        const heldApplied = D.min(heldTotal, total);
+        const funded = p.funding.reduce((s, f) => s.plus(f.amount), new D(0)).plus(heldApplied);
+        // The full-payment gate (INV07, T16): applied sources equal the total exactly — and
+        // a replacement takes no new money while its held money already covers it (C04).
         if (!funded.equals(total)) throw new BillingError(`Payments chosen (${rupees(funded)}) must equal the bill (${rupees(total)})`);
 
         // 2. Prepaid records, then direct portions — always in id order.
         const recordIds = [...new Set(p.funding.filter((f) => f.kind === "prepaid").map((f) => f.recordId!))];
         await lockRecords(tx, recordIds);
         const portionIds = [...new Set(p.funding.filter((f) => f.kind === "direct").map((f) => f.portionId!))].sort();
-        if (portionIds.length) await tx.$queryRaw`SELECT id FROM "FundingPortion" WHERE id IN (${Prisma.join(portionIds)}) ORDER BY id FOR UPDATE`;
+        await lockPortions(tx, portionIds);
 
         const rb = await recordBalances(recordIds, tx);
         const recordPortions = await tx.fundingPortion.findMany({ where: { recordId: { in: recordIds } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
@@ -688,16 +721,16 @@ export async function issueInvoice(input: { previewId: string; expectedHash: str
           }
           if (!left.isZero()) throw new BillingError("Prepaid balance changed while issuing — try again");
         }
-        const directs = await tx.fundingPortion.findMany({ where: { id: { in: portionIds } }, include: { source: true, applications: { select: { amount: true } } } });
-        const directLeft = new Map(directs.map((d) => [d.id, d.amount.minus(d.applications.reduce((s, a) => s.plus(a.amount), new D(0)))]));
+        const directs = await tx.fundingPortion.findMany({ where: { id: { in: portionIds } }, include: { source: true } });
+        const leftNow = await directLeft(portionIds, tx);
         for (const f of p.funding.filter((x) => x.kind === "direct")) {
           const d = directs.find((x) => x.id === f.portionId)!;
           if (d.purpose !== "direct" || d.source.leadId !== p.leadId || d.source.entityId !== p.entityId || d.source.status !== "confirmed") {
             throw new BillingError("A chosen payment isn't a confirmed bill payment for this patient under this GSTIN");
           }
-          const left = directLeft.get(d.id)!;
+          const left = leftNow.get(d.id)!;
           if (left.lessThan(f.amount)) throw new BillingError(`Only ${rupees(left)} of that ${MODE_LABELS[d.source.mode]} payment is unused`);
-          directLeft.set(d.id, left.minus(f.amount));
+          leftNow.set(d.id, left.minus(f.amount));
           applies.push({ kind: "direct", portionId: d.id, recordId: null, amount: f.amount });
         }
 
@@ -715,6 +748,29 @@ export async function issueInvoice(input: { previewId: string; expectedHash: str
         // 4. Funding descriptions for the document.
         const srcIds = [...new Set(applies.map((a) => a.portionId))];
         const portionsFull = await tx.fundingPortion.findMany({ where: { id: { in: srcIds } }, include: { source: true, record: true } });
+        // Held money applied oldest-first; whatever the replacement doesn't need stays
+        // restricted as a residual (C04) — never refunded, never reloaded as prepaid.
+        const replApplies: { held: NonNullable<typeof correction>["heldFunds"][number]; amount: Dec }[] = [];
+        {
+          let left = heldApplied;
+          for (const h of correction?.heldFunds ?? []) {
+            if (left.isZero()) break;
+            const take = D.min(left, h.amount);
+            replApplies.push({ held: h, amount: take });
+            left = left.minus(take);
+          }
+        }
+        const heldPortions = replApplies.length
+          ? await tx.fundingPortion.findMany({ where: { id: { in: replApplies.map((r) => r.held.portionId) } }, include: { source: true } })
+          : [];
+        const replLines = replApplies.map((r) => {
+          const po = heldPortions.find((x) => x.id === r.held.portionId)!;
+          return {
+            kind: "replacement",
+            label: `Carried from cancelled invoice ${correction!.invoice.number} (${MODE_LABELS[po.source.mode]} ${keyOfDateColumn(po.source.businessDate)}${po.source.reference ? ` ${po.source.reference}` : ""})`,
+            amount: r.amount.toFixed(2),
+          };
+        });
         const fundingLines = applies.map((a) => {
           const po = portionsFull.find((x) => x.id === a.portionId)!;
           return {
@@ -747,8 +803,9 @@ export async function issueInvoice(input: { previewId: string; expectedHash: str
           placeOfSupply: `${entity.stateName} (${entity.stateCode})`,
           calc,
           amountInWords: amountInWords(calc.grandTotal),
-          funding: fundingLines,
+          funding: [...replLines, ...fundingLines],
           quoteId: p.quoteId,
+          replaces: correction?.invoice.number ?? null,
         };
 
         const inv = await tx.billingInvoice.create({
@@ -772,6 +829,7 @@ export async function issueInvoice(input: { previewId: string; expectedHash: str
             snapshot: snapshot as unknown as Prisma.InputJsonValue,
             operationKey: input.operationKey,
             issuedById: input.actor.id ?? null,
+            replacesInvoiceId: correction?.invoiceId ?? null,
             lines: {
               create: calc.lines.map((l, i) => ({
                 sortOrder: i,
@@ -808,6 +866,25 @@ export async function issueInvoice(input: { previewId: string; expectedHash: str
             });
           }
         }
+        if (correction) {
+          for (const r of replApplies) {
+            await tx.invoiceFunding.create({ data: { invoiceId: inv.id, kind: "replacement", portionId: r.held.portionId, recordId: r.held.recordId, amount: r.amount, replacementFundingId: r.held.id } });
+          }
+          const residual = heldTotal.minus(heldApplied);
+          await tx.invoiceCorrection.update({ where: { id: correction.id }, data: { status: "reissued", replacementInvoiceId: inv.id, residualAmount: residual } });
+          if (residual.greaterThan(0)) {
+            await tx.accountsException.create({
+              data: {
+                leadId: p.leadId,
+                kind: "replacement_residual",
+                amount: residual,
+                refType: "invoice_correction",
+                refId: correction.id,
+                summary: `Replacement ${number} for cancelled ${correction.invoice.number} used ${rupees(heldApplied)} of ${rupees(heldTotal)} held. ${rupees(residual)} stays restricted — resolve it in Accounts (it can't be refunded or reloaded as prepaid from here).`,
+              },
+            });
+          }
+        }
         // 6. Packages: granted HERE, with the paid invoice, or not at all (PKG03).
         const grants: GrantLine[] = [];
         calc.lines.forEach((l, i) => {
@@ -816,8 +893,17 @@ export async function issueInvoice(input: { previewId: string; expectedHash: str
             grants.push({ packageGroup: pl.packageGroup, packageVersionId: pl.packageVersionId, itemId: l.itemId, itemVersionId: l.itemVersionId, name: l.name, kind: l.kind, units: Number(l.quantity), taxableValue: l.taxableValue, lineIndex: i });
           }
         });
-        if (grants.length) {
-          await grantPackagesInTx(tx, { invoiceId: inv.id, leadId: p.leadId, entityId: p.entityId, branchId: p.branchId, issuedAt, lines: grants, actorId: input.actor.id ?? null });
+        if (grants.length || correction) {
+          await grantPackagesInTx(tx, {
+            invoiceId: inv.id,
+            leadId: p.leadId,
+            entityId: p.entityId,
+            branchId: p.branchId,
+            issuedAt,
+            lines: grants,
+            actorId: input.actor.id ?? null,
+            carryFromInvoiceId: correction?.invoiceId ?? null,
+          });
         }
         await tx.billingPreview.update({ where: { id: p.id }, data: { status: "issued" } });
         return { invoiceId: inv.id, number, created: true };
@@ -880,10 +966,18 @@ export type InvoiceSnapshot = {
   amountInWords: string;
   funding: { kind: string; label: string; amount: string }[];
   quoteId: string | null;
+  replaces?: string | null;
 };
 
 export async function loadInvoice(id: string) {
-  const inv = await prisma.billingInvoice.findUnique({ where: { id }, select: { id: true, number: true, status: true, leadId: true, snapshot: true, issuedById: true } });
+  const inv = await prisma.billingInvoice.findUnique({
+    where: { id },
+    select: { id: true, number: true, status: true, leadId: true, snapshot: true, issuedById: true, replacesInvoiceId: true, cancelledAt: true },
+  });
   if (!inv) return null;
-  return { ...inv, snapshot: inv.snapshot as unknown as InvoiceSnapshot };
+  const [replaces, replacedBy] = await Promise.all([
+    inv.replacesInvoiceId ? prisma.billingInvoice.findUnique({ where: { id: inv.replacesInvoiceId }, select: { id: true, number: true } }) : null,
+    prisma.billingInvoice.findUnique({ where: { replacesInvoiceId: inv.id }, select: { id: true, number: true } }),
+  ]);
+  return { ...inv, replaces, replacedBy, snapshot: inv.snapshot as unknown as InvoiceSnapshot };
 }

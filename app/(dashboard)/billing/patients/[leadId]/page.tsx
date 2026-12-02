@@ -9,6 +9,8 @@ import { RecordPaymentForm } from "@/components/billing/RecordPaymentForm";
 import { VerifyTransfer, VerifyDo } from "@/components/billing/PaymentReview";
 import { StartBill } from "@/components/billing/StartBill";
 import { packagesForLead } from "@/lib/billing/packages";
+import { refundableFor, refundsForLead } from "@/lib/billing/refunds";
+import { RefundsPanel, ReversePaymentButton, ReclassifyButton } from "@/components/billing/RefundsPanel";
 
 export const dynamic = "force-dynamic";
 
@@ -30,7 +32,7 @@ const STATUS_BADGE: Record<string, string> = {
   superseded: "cara-badge",
 };
 
-function Line({ l }: { l: PaymentLine }) {
+function Line({ l, reverse }: { l: PaymentLine; reverse?: string | null }) {
   return (
     <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
       <span>
@@ -45,6 +47,12 @@ function Line({ l }: { l: PaymentLine }) {
       <span className="cara-note">
         {l.basis ? BASIS_LABELS[l.basis] : ""}
         {l.settlementStatus === "pending" && " · bank settlement pending"}
+        {reverse && l.status === "confirmed" && (
+          <>
+            {" · "}
+            <ReversePaymentButton leadId={reverse} sourceId={l.id} />
+          </>
+        )}
         {l.attachmentId && (
           <>
             {" · "}
@@ -76,6 +84,10 @@ export default async function PatientMoneyPage({ params }: { params: Promise<{ l
     user.id ? prisma.user.findUnique({ where: { id: user.id }, select: { branchId: true } }) : null,
   ]);
   const pkgs = await packagesForLead(leadId);
+  const refundRows = await refundsForLead(leadId);
+  const entityIds = [...new Set([...money.records.map((r) => r.entityCode)])];
+  const entityRows = await prisma.billingEntity.findMany({ where: { OR: [{ code: { in: entityIds } }, { payments: { some: { leadId } } }] }, select: { id: true, code: true } });
+  const refundable = await Promise.all(entityRows.map(async (e) => ({ id: e.id, code: e.code, ...(await refundableFor(leadId, e.id)) })));
   const [quotes, drafts, invoices] = await Promise.all([
     prisma.quote.findMany({
       where: { leadId, status: { notIn: ["rejected", "withdrawn", "expired", "replaced", "converted", "completed"] } },
@@ -243,7 +255,7 @@ export default async function PatientMoneyPage({ params }: { params: Promise<{ l
               </div>
             </div>
             {r.lines.map((l) => (
-              <Line key={l.id} l={l} />
+              <Line key={l.id} l={l} reverse={canVerify ? leadId : null} />
             ))}
           </div>
         ))}
@@ -254,11 +266,35 @@ export default async function PatientMoneyPage({ params }: { params: Promise<{ l
           <div className="cara-sec-hd">Bill payments waiting for an invoice</div>
           <p className="cara-note">Confirmed money taken to pay a bill directly. It will be applied when the invoice is issued.</p>
           {money.directUnapplied.map((d) => (
-            <div key={d.line.id} className="border-t border-black/10 pt-2 dark:border-white/10">
-              <Line l={d.line} />
-              <div className="cara-note">Paid {d.line.businessDate}</div>
+            <div key={d.portionId} className="border-t border-black/10 pt-2 dark:border-white/10">
+              <Line l={d.line} reverse={canVerify ? leadId : null} />
+              <div className="cara-note">
+                Paid {d.line.businessDate} · {inr(d.available)} not yet used
+                {canVerify && (
+                  <>
+                    {" · "}
+                    <ReclassifyButton leadId={leadId} portionId={d.portionId} available={d.available} />
+                  </>
+                )}
+              </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {(refundRows.length > 0 || (can(user.role, "billing.refund.request") && refundable.some((e) => e.prepaid.length || e.direct.length))) && (
+        <div className="cara-card space-y-3 p-5">
+          <div className="cara-sec-hd">Refunds</div>
+          <RefundsPanel
+            leadId={leadId}
+            patientName={money.name}
+            entities={refundable}
+            refunds={refundRows}
+            canRequest={can(user.role, "billing.refund.request")}
+            canApprove={can(user.role, "billing.refund.approve")}
+            canExecute={can(user.role, "billing.refund.execute")}
+            viewerId={user.id ?? null}
+          />
         </div>
       )}
 

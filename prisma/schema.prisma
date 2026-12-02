@@ -2713,7 +2713,7 @@ model BillingHold {
 ///   hold    — reserved for a BillingHold;  release — that reservation given back
 ///   redeem  — used to settle a bill (from a hold, or directly)
 ///   refund  — returned to the patient;     reverse — a confirmed payment undone
-/// available = credit − reverse − refund − redeem − (hold − release − redeem-from-hold),
+/// available = credit − reverse − refund − redeem − (hold − release − redeem/refund made from that hold),
 /// and is never allowed below zero.
 model LedgerEntry {
   id          String         @id @default(cuid())
@@ -2764,6 +2764,9 @@ model BillingPreview {
   entityId          String
   /// The quote this was copied from, if any. Optional; never locks money (BIL05, PC05).
   quoteId           String?
+  /// Set when this bill is the REPLACEMENT for a cancelled invoice (INV11): the held
+  /// money of that correction pays it first.
+  correctionId      String?                 @unique
   /// draft | issued | abandoned
   status            String                  @default("draft")
   billDiscountType  String?
@@ -2874,9 +2877,14 @@ model BillingInvoice {
   snapshot      Json
   operationKey  String         @unique
   issuedById    String?
+  /// The cancelled invoice this one replaces (INV11) — a permanent link both ways.
+  replacesInvoiceId String?    @unique
+  cancelledAt       DateTime?
+  cancelledById     String?
 
-  lines   BillingInvoiceLine[]
-  funding InvoiceFunding[]
+  lines       BillingInvoiceLine[]
+  funding     InvoiceFunding[]
+  corrections InvoiceCorrection[]
 
   @@index([leadId])
   @@index([entityId, issuedAt])
@@ -2918,12 +2926,14 @@ model InvoiceFunding {
   id        String         @id @default(cuid())
   invoiceId String
   invoice   BillingInvoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
-  /// prepaid | direct
+  /// prepaid | direct | replacement (money carried from a cancelled invoice — INV11)
   kind      String
   portionId String
   portion   FundingPortion @relation(fields: [portionId], references: [id], onDelete: Restrict)
   recordId  String?
   amount    Decimal        @db.Decimal(14, 2)
+  /// For kind replacement: the held amount it was applied from.
+  replacementFundingId String?
   createdAt DateTime       @default(now())
 
   @@index([invoiceId])
@@ -3088,4 +3098,162 @@ model PatientPackageChange {
   decisionNote  String?
 
   @@index([packageId, status])
+}
+
+/// Cancelling a wrong issued invoice and replacing it (§3.4 INV11). One active chain per
+/// invoice. requested → (independent) approved → reissued; or rejected.
+///
+/// On approval the original is marked Cancelled (number, PDF, lines and taxes kept) and
+/// each of its funding applications is carried into a RESTRICTED, source-traced hold
+/// (ReplacementFunding) that can only pay the replacement — never refunded, never back in
+/// the prepaid ledger. The replacement applies the hold first; a higher total needs a
+/// confirmed top-up; a lower total leaves a residual reported to Accounts.
+model InvoiceCorrection {
+  id                   String         @id @default(cuid())
+  invoiceId            String
+  invoice              BillingInvoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  /// requested | approved | rejected | reissued
+  status               String         @default("requested")
+  reason               String
+  evidence             String?
+  requestedById        String?
+  requestedAt          DateTime       @default(now())
+  decidedById          String?
+  decidedAt            DateTime?
+  decisionNote         String?
+  /// Accounts' reference for the required statutory adjustment (R6) — recorded before
+  /// the financial cancellation completes.
+  externalTaxRef       String?
+  /// The approver checked what was delivered (sessions, goods) before approving.
+  deliveryReviewed     Boolean        @default(false)
+  replacementInvoiceId String?        @unique
+  /// Held money the replacement didn't need — restricted, for Accounts (C04).
+  residualAmount       Decimal?       @db.Decimal(14, 2)
+
+  heldFunds ReplacementFunding[]
+
+  @@index([invoiceId, status])
+}
+
+/// One funding application of a cancelled invoice, held for its replacement only.
+model ReplacementFunding {
+  id                    String            @id @default(cuid())
+  correctionId          String
+  correction            InvoiceCorrection @relation(fields: [correctionId], references: [id], onDelete: Restrict)
+  /// The original InvoiceFunding row it reverses — once (unique).
+  originalApplicationId String            @unique
+  kind                  String
+  portionId             String
+  recordId              String?
+  amount                Decimal           @db.Decimal(14, 2)
+  createdAt             DateTime          @default(now())
+
+  @@index([correctionId])
+}
+
+/// A refund of an UNUSED advance or a never-applied bill payment (§3.4 PAY10, PAY11,
+/// PC06). Never of money that funded an issued invoice, nor of a cancellation's held or
+/// residual money — those simply aren't selectable. requested → approved (by someone
+/// else) → processing → succeeded | failed; or rejected / cancelled. Only the refund
+/// amount is reserved, and it stays reserved while the outcome is unknown.
+model RefundRequest {
+  id                String             @id @default(cuid())
+  leadId            String
+  entityId          String
+  amount            Decimal            @db.Decimal(14, 2)
+  /// cash | bank_transfer | upi | card_reversal
+  method            String
+  beneficiaryName   String
+  beneficiaryDetail String?
+  reason            String
+  /// requested | approved | processing | succeeded | failed | rejected | cancelled
+  status            String             @default("requested")
+  /// The BillingHold reserving the prepaid part (if any).
+  holdOperationKey  String?            @unique
+  operationKey      String             @unique
+  requestedById     String?
+  requestedAt       DateTime           @default(now())
+  decidedById       String?
+  decidedAt         DateTime?
+  decisionNote      String?
+  executedById      String?
+  executedAt        DateTime?
+  providerRef       String?
+  outcomeNote       String?
+
+  allocations RefundAllocation[]
+
+  @@index([leadId, status])
+}
+
+/// Which money a refund comes from, per source (PAY10 "checked per source portion").
+model RefundAllocation {
+  id        String        @id @default(cuid())
+  refundId  String
+  refund    RefundRequest @relation(fields: [refundId], references: [id], onDelete: Restrict)
+  /// prepaid | direct
+  kind      String
+  recordId  String?
+  portionId String?
+  amount    Decimal       @db.Decimal(14, 2)
+
+  @@index([refundId])
+  @@index([portionId])
+}
+
+/// Money taken off a confirmed bill-payment portion by something other than an invoice:
+/// a bank reversal (PAY12) or moving an overpayment into prepaid (PAY09). Append-only.
+model PortionDeduction {
+  id          String   @id @default(cuid())
+  portionId   String
+  /// reversal | reclass
+  kind        String
+  amount      Decimal  @db.Decimal(14, 2)
+  reason      String?
+  refId       String?
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  @@index([portionId])
+}
+
+/// A payment the bank or provider took back (§3.4 PAY12): chargeback, failed settlement,
+/// lender repudiation. What was still unused is removed; what was already spent becomes an
+/// Accounts exception — the original paid invoice and any delivered treatment stand.
+model PaymentReversal {
+  id          String   @id @default(cuid())
+  sourceId    String
+  amount      Decimal  @db.Decimal(14, 2)
+  /// Removed from unused prepaid / unapplied bill payment.
+  removed     Decimal  @db.Decimal(14, 2)
+  /// Already spent — handed to Accounts as an exception.
+  uncovered   Decimal  @db.Decimal(14, 2)
+  reason      String
+  exceptionId String?
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  @@index([sourceId])
+}
+
+/// Something only Accounts can settle (§3.4 PAY12, PAY15, INV11 residual): a reversal of
+/// spent money, a replacement's restricted residual. Resolving records the outcome — it
+/// never creates a refund, a credit or spendable prepaid money.
+model AccountsException {
+  id           String    @id @default(cuid())
+  leadId       String?
+  /// reversal_after_use | replacement_residual
+  kind         String
+  amount       Decimal?  @db.Decimal(14, 2)
+  refType      String?
+  refId        String?
+  summary      String
+  /// open | resolved
+  status       String    @default("open")
+  resolution   String?
+  resolvedById String?
+  resolvedAt   DateTime?
+  createdAt    DateTime  @default(now())
+
+  @@index([status, createdAt])
 }

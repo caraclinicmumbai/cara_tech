@@ -359,3 +359,94 @@ managed.
 - Upgrades / substitutions (PKG13) and invoice cancellation affecting a package (C06)
   come with Phase 5. Cross-GSTIN transfer requests (PKG12's Accounts request) — Phase 7.
 - Membership & loyalty (PKG16, P1) not built.
+
+## Phase 5 — Corrections, refunds and reversals (built, `dev`)
+
+### Trigger
+
+- A wrong **issued invoice**: "Request cancellation" on the invoice page.
+- A patient wants **unused money** back: "Refunds" on their money page.
+- The **bank or a provider takes a payment back**: Accounts' "bank reversed" on the payment.
+- A **bill payment larger than the bill**: Accounts' "move to prepaid".
+- Accounts works everything from Sidebar → **Accounts review** (`/billing/exceptions`).
+
+### Step by step
+
+1. **No invoice is ever edited and there is no invoice refund.** A wrong invoice is
+   cancelled and replaced (INV11):
+   - *Request* (`billing.invoice.cancel.request`) with what's wrong and evidence. The
+     invoice stays **issued** (shown as "cancellation requested"); one correction at a time.
+   - *Decide* (`billing.invoice.cancel.approve`) — never by the requester; approval needs
+     Accounts' **statutory adjustment reference** (R6) and confirmation that delivery,
+     money and the tax period were reviewed (C08). Rejecting returns it to issued.
+   - On approval the original is **Cancelled** — number, PDF, lines and taxes kept — and
+     each of its funding applications is carried, once, into a **restricted held** row
+     (`ReplacementFunding`). That money is NOT put back into prepaid and can't be
+     refunded: it can only pay the replacement. Packages sold on it are **frozen**.
+   - *Replacement*: "Prepare the replacement bill" copies the original's items as a start;
+     staff fix what was wrong. The held money pays it **first**: a higher total needs the
+     difference paid (C03); a lower total takes no new money and leaves a **residual**,
+     reported to Accounts as an exception (C04). It issues with a **new number** linked
+     both ways to the original; replays return the same replacement (C05).
+   - Packages are **carried, not re-granted** (C06): a package on both invoices keeps its
+     used sessions and moves to the replacement (units adjusted only by any difference);
+     one dropped from the replacement has its unused sessions retired.
+2. **Refunds** (PAY10, PAY11) — only of money that was never used: unused prepaid on a
+   daily record, or a bill payment never applied. Money that paid an invoice (including a
+   cancellation's held money and residual) is simply not offered (T33, C07).
+   - *Request* (`billing.refund.request`): amounts per source, method, beneficiary,
+     reason. Only those amounts are reserved immediately.
+   - *Approve/reject* (`billing.refund.approve`) — never by the requester.
+   - *Execute* (`billing.refund.execute`): "Sent — awaiting outcome" keeps the money
+     reserved while the result is unknown; "Paid out" (with the provider reference)
+     removes it once; "Failed" releases it. Repeating an outcome changes nothing; a
+     contradicting one is refused (T29).
+3. **Reversals** (PAY12, `billing.payment.verify`): whatever of the payment is still unused
+   is removed (prepaid `reverse`, or a deduction on the bill payment); whatever was
+   already spent stays spent — the invoice and delivered treatment stand, no session is
+   restored — and becomes an Accounts exception (T32).
+4. **Move to prepaid** (PAY09): the unused part of a bill payment is moved, once, onto the
+   prepaid record for the payment's own date.
+5. **Accounts review**: cancellations to decide, refunds in progress, and open exceptions
+   (replacement residuals, reversals of spent money). Resolving records the evidence —
+   it moves no money and creates no refund, credit or prepaid balance.
+
+### Key files
+
+| File | Role |
+|---|---|
+| `lib/billing/corrections.ts` | Request / decide cancellation, held funds, replacement bill |
+| `lib/billing/bills.ts` | Replacement coverage (held first, exact top-up, residual), links, exception |
+| `lib/billing/packages.ts` | Freeze under correction; carry-over on reissue |
+| `lib/billing/refunds.ts` | Request / decide / outcome / withdraw; what's refundable |
+| `lib/billing/reversals.ts` | Reversals, move to prepaid, exceptions list and resolve |
+| `lib/billing/directFunds.ts` | The one "how much of a bill payment is unused" rule |
+| `lib/billing/ledger.ts` | `refundHold`; active hold now closed by refunds as well as redemptions |
+| `app/(dashboard)/billing/exceptions/**`, `components/billing/CorrectionPanel.tsx`, `RefundsPanel.tsx` | Screens and actions |
+| `prisma/migrations/20261203120000_billing_corrections_refunds` | Corrections, held funds, refunds, deductions, reversals, exceptions |
+
+### Configuration
+
+| Capability | Default roles |
+|---|---|
+| `billing.invoice.cancel.request` | branch manager, accounts |
+| `billing.invoice.cancel.approve` | accounts |
+| `billing.refund.request` | front desk, branch manager, accounts |
+| `billing.refund.approve` | sales head, accounts |
+| `billing.refund.execute` | accounts |
+| `billing.exception.resolve` | accounts |
+
+### Limitations
+
+- No period lock yet: a correction in a closed accounting period isn't blocked or routed
+  differently (G07, `billing.period` — Phase 6/7).
+- No payment-provider integration: refunds and reversals are recorded by hand with the
+  provider's reference.
+- Stock reservations aren't released on cancellation (there's no stock module).
+- A quote converted by the cancelled invoice stays converted; the replacement converts it
+  again only through the existing path.
+- Package upgrades/substitutions (PKG13) happen through cancel + reissue; there's no
+  separate "upgrade" flow.
+- The older appointment-deposit refunds (`PatientCredit`, Razorpay) are a separate,
+  existing flow and unchanged (ENO09 routes are not merged into this one).
+- Cash refunds don't yet feed a cash-drawer close (Phase 6).

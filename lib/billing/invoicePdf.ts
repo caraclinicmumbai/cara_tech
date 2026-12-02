@@ -47,6 +47,7 @@ export function buildInvoicePdf(s: InvoiceSnapshot, opts: { cancelled?: boolean 
     doc.text(`Invoice No.  ${s.number}`, left, 62, { width, align: "right" });
     doc.text(`Date  ${istDate(s.issuedAt)}`, { width, align: "right" });
     doc.text(`Place of supply  ${s.placeOfSupply}`, { width, align: "right" });
+    if (s.replaces) doc.text(`Replaces cancelled invoice  ${s.replaces}`, { width, align: "right" });
     if (opts.cancelled) {
       doc.font("Helvetica-Bold").fontSize(11).fillColor("#b00").text("CANCELLED", { width, align: "right" });
     }

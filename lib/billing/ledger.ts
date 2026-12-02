@@ -4,7 +4,7 @@
 // portion, and every balance is derived from them:
 //
 //   available = credit − reverse − refund − redeem − activeHold
-//   activeHold = hold − release − redeem-from-that-hold
+//   activeHold = hold − release − (redeem + refund) made from that hold
 //
 // Count each rupee once: money held for one operation can't be spent by another, and
 // only the operation that placed a hold can redeem it.
@@ -56,7 +56,12 @@ export async function portionBalances(portionIds: string[], tx: Tx | typeof pris
     const t = new D(r.total);
     if (r.kind === "credit") a.b.credited = a.b.credited.plus(t);
     else if (r.kind === "reverse") a.b.reversed = a.b.reversed.plus(t);
-    else if (r.kind === "refund") a.b.refunded = a.b.refunded.plus(t);
+    else if (r.kind === "refund") {
+      a.b.refunded = a.b.refunded.plus(t);
+      // A refund paid out FROM a reservation closes that reservation, exactly as a
+      // redemption does — otherwise the same rupee counts as refunded AND still held.
+      if (r.fromHold) a.redeemHold = a.redeemHold.plus(t);
+    }
     else if (r.kind === "redeem") {
       a.b.used = a.b.used.plus(t);
       if (r.fromHold) a.redeemHold = a.redeemHold.plus(t);
@@ -261,7 +266,7 @@ async function activeHoldByPortion(tx: Tx, holdId: string): Promise<{ recordId: 
 
 async function closeHold(
   operationKey: string,
-  kind: "release" | "redeem",
+  kind: "release" | "redeem" | "refund",
   extra: { refType?: string | null; refId?: string | null; reason?: string | null },
   actor: Actor,
 ): Promise<{ changed: boolean }> {
@@ -272,7 +277,7 @@ async function closeHold(
     const fresh = await tx.billingHold.findUniqueOrThrow({ where: { id: hold.id } });
     if (fresh.status !== "active") {
       // Replay of the same close is a no-op; the opposite close is a conflict.
-      if ((kind === "release" && fresh.status === "released") || (kind === "redeem" && fresh.status === "consumed")) return false;
+      if ((kind === "release" && fresh.status === "released") || (kind !== "release" && fresh.status === "consumed")) return false;
       throw new BillingError(`That reservation was already ${fresh.status}`);
     }
     const parts = await activeHoldByPortion(tx, hold.id);
@@ -299,7 +304,7 @@ async function closeHold(
     await writeAudit({
       actorId: actor.id,
       actorEmail: actor.email,
-      action: kind === "release" ? "billing.prepaid.release" : "billing.prepaid.redeem",
+      action: `billing.prepaid.${kind}`,
       entityType: "lead",
       entityId: hold.leadId,
       reason: extra.reason ?? null,
@@ -315,7 +320,13 @@ export function releaseHold(operationKey: string, reason: string, actor: Actor) 
 }
 
 /// Use a reservation for the operation that placed it — the only way held money is
-/// spent. Idempotent. (Phase 3: called when the invoice commits.)
+/// spent. Idempotent. (Invoices redeem inside their own transaction; this is for holds.)
 export function redeemHold(operationKey: string, ref: { refType: string; refId: string }, actor: Actor) {
   return closeHold(operationKey, "redeem", ref, actor);
+}
+
+/// A refund paid out from a reservation (PAY10/PAY11): the held amount leaves the record
+/// as `refund`, once. Idempotent.
+export function refundHold(operationKey: string, ref: { refType: string; refId: string }, actor: Actor) {
+  return closeHold(operationKey, "refund", ref, actor);
 }

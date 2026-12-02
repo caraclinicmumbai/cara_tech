@@ -3,6 +3,9 @@ import { notFound } from "next/navigation";
 import { requireCapability } from "@/lib/authz";
 import { formatIst } from "@/lib/datetime";
 import { loadInvoice } from "@/lib/billing/bills";
+import { can } from "@/lib/rbac";
+import { correctionsForInvoice } from "@/lib/billing/corrections";
+import { CorrectionPanel } from "@/components/billing/CorrectionPanel";
 
 export const dynamic = "force-dynamic";
 
@@ -12,10 +15,11 @@ export const dynamic = "force-dynamic";
 const inr = (v: string | number) => `₹${Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export default async function InvoicePage({ params }: { params: Promise<{ id: string }> }) {
-  await requireCapability("billing.prepaid.view");
+  const user = await requireCapability("billing.prepaid.view");
   const { id } = await params;
   const inv = await loadInvoice(id);
   if (!inv) notFound();
+  const corrections = await correctionsForInvoice(inv.id);
   const s = inv.snapshot;
   const c = s.calc;
   const igst = c.taxProfile === "igst";
@@ -27,7 +31,7 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
           <Link href={`/billing/patients/${inv.leadId}`} className="cara-note underline">
             ← {s.recipient.name}
           </Link>
-          <div className="cara-eyebrow">Tax invoice · paid</div>
+          <div className="cara-eyebrow">Tax invoice · {inv.status === "cancelled" ? "cancelled" : inv.status === "cancellation_requested" ? "cancellation requested" : "paid"}</div>
           <h1 className="cara-title font-mono">{s.number}</h1>
           <p className="cara-note">
             Issued {formatIst(s.issuedAt)} · {s.supplier.legalName} · GSTIN <span className="font-mono">{s.supplier.gstin}</span> · place of supply {s.placeOfSupply}
@@ -37,6 +41,32 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
           Download / print PDF
         </a>
       </div>
+
+      {inv.status === "cancelled" && (
+        <div className="cara-callout cara-callout-danger">
+          This invoice is <strong>cancelled</strong>. It stays on record exactly as issued, with its number.
+          {inv.replacedBy ? (
+            <>
+              {" "}Replaced by{" "}
+              <Link href={`/billing/invoices/${inv.replacedBy.id}`} className="font-mono underline">
+                {inv.replacedBy.number}
+              </Link>
+              .
+            </>
+          ) : (
+            " Its money is held for the replacement."
+          )}
+        </div>
+      )}
+      {inv.replaces && (
+        <div className="cara-callout cara-callout-info">
+          Replaces cancelled invoice{" "}
+          <Link href={`/billing/invoices/${inv.replaces.id}`} className="font-mono underline">
+            {inv.replaces.number}
+          </Link>
+          .
+        </div>
+      )}
 
       <div className="cara-card cara-scroll-x space-y-3 p-5">
         <div className="cara-sec-hd">Billed to {s.recipient.name}</div>
@@ -108,6 +138,20 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
           <p className="cara-note">Using prepaid money is not a new payment, and no GST is charged on the act of paying from it.</p>
         </div>
       </div>
+      {(corrections.length > 0 || (inv.status === "issued" && can(user.role, "billing.invoice.cancel.request"))) && (
+        <div className="cara-card space-y-3 p-5">
+          <div className="cara-sec-hd">Correction</div>
+          <CorrectionPanel
+            invoiceId={inv.id}
+            status={inv.status}
+            corrections={corrections}
+            canRequest={can(user.role, "billing.invoice.cancel.request")}
+            canApprove={can(user.role, "billing.invoice.cancel.approve")}
+            canBill={can(user.role, "billing.bill")}
+            viewerId={user.id ?? null}
+          />
+        </div>
+      )}
     </div>
   );
 }

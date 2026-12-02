@@ -92,7 +92,7 @@ PKG01–PKG11, PKG13–PKG15, ENO07, ENO14; T16–T24, C06.
 - Scheduling reserves a unit on booking; signed clinical completion consumes it once;
   delivered-value events replace the current `RevenueEvent` for packages.
 
-### Phase 5 — Cancellation/reissue, refunds, reversals
+### Phase 5 — Cancellation/reissue, refunds, reversals ✅ built on `dev`
 INV11, PAY10, PAY11, PAY12, PC06, ENO09; T14, T29, T32, T33, C02–C10.
 - Request → independent approval → cancelled original + restricted replacement hold →
   reissue (top-up if higher, restricted residual if lower). No credit-note or invoice
@@ -132,6 +132,8 @@ PKG12, PC08, ENO08, ENO19, ENO20, NFR01–06; D06, X09, X18–X22.
 | D16 | Package pricing | Components carry an allocated tax-exclusive base per unit; each is taxed at its own item rate; quantities and prices fixed on the bill (discounts allowed); only a product may be ₹0. | INV04, PKG01, BIL11. |
 | D17 | When a session counts as used | Only a clinician's signed sign-off (with attestation) — appointment "completed" is not enough. Booking is done from the package page. | PKG07, ENO07. |
 | D18 | Bookings vs failed hooks | A booking counts only while its appointment is live, so a failed cancel/reschedule hook frees the session rather than double-holding it. | PKG06, G05. |
+| D19 | Where a cancelled invoice's money goes | A separate, source-traced restricted hold (`ReplacementFunding`), never back into the prepaid ledger — so "no spendable reload" is structural. Lower replacement → residual as an Accounts exception. | INV11, C04, G04. |
+| D20 | Who approves | Cancellations: Accounts (never the requester). Refunds: Sales Head or Accounts approve, Accounts executes. Reversals: Accounts. | ENO03; the PRD has no separate Finance role yet. |
 
 ## Decisions only CARA can make (needed before go-live, not before building)
 

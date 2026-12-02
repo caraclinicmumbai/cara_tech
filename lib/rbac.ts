@@ -186,6 +186,17 @@ export const CAPABILITIES = [
   "billing.package.manage",
   "billing.package.signoff",
   "billing.package.approve",
+  // Corrections & refunds (§3.4 INV11, PAY10–PAY12). Cancelling an issued invoice is a
+  // request and an INDEPENDENT approval (never your own); the replacement is then issued
+  // with `invoice.issue`. A refund only ever comes from unused money: request, approve
+  // (never your own), execute. `exception.resolve` = Accounts records how a residual or a
+  // spent reversal was settled — it moves no money. Bank reversals need `payment.verify`.
+  "billing.invoice.cancel.request",
+  "billing.invoice.cancel.approve",
+  "billing.refund.request",
+  "billing.refund.approve",
+  "billing.refund.execute",
+  "billing.exception.resolve",
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -320,6 +331,12 @@ export const CAPABILITY_GROUPS: {
       { key: "billing.package.manage", label: "Book / release sessions, hand over products, request changes" },
       { key: "billing.package.signoff", label: "Sign off a treatment as performed" },
       { key: "billing.package.approve", label: "Approve package extensions & stops" },
+      { key: "billing.invoice.cancel.request", label: "Request an invoice cancellation" },
+      { key: "billing.invoice.cancel.approve", label: "Approve an invoice cancellation (not your own)" },
+      { key: "billing.refund.request", label: "Request a refund of unused money" },
+      { key: "billing.refund.approve", label: "Approve a refund (not your own)" },
+      { key: "billing.refund.execute", label: "Pay out / record refund outcomes" },
+      { key: "billing.exception.resolve", label: "Resolve Accounts exceptions" },
     ],
   },
 ];
@@ -356,6 +373,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "billing.invoice.issue",
     "billing.package.view",
     "billing.package.manage",
+    "billing.refund.request",
   ],
   telecaller: [
     "leads.view",
@@ -479,6 +497,8 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "billing.package.view",
     "billing.package.manage",
     "billing.package.approve",
+    "billing.invoice.cancel.request",
+    "billing.refund.request",
   ],
   sales_head: [
     "leads.view",
@@ -527,6 +547,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "billing.discount.approve",
     "billing.package.view",
     "billing.package.approve",
+    "billing.refund.approve",
   ],
 
   // ── The post-sales / clinical roles (§post-sales). Note what is ABSENT from all
@@ -573,6 +594,12 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "billing.invoice.issue",
     "audit.view",
     "billing.package.view",
+    "billing.invoice.cancel.request",
+    "billing.invoice.cancel.approve",
+    "billing.refund.request",
+    "billing.refund.approve",
+    "billing.refund.execute",
+    "billing.exception.resolve",
   ],
 };
 
@@ -678,6 +705,7 @@ export function routeCapability(pathname: string): Capability | null {
   if (pathname.startsWith("/billing/entities")) return "billing.master";
   if (pathname.startsWith("/billing/packages")) return "billing.master";
   if (pathname.startsWith("/billing/patient-packages")) return "billing.package.view";
+  if (pathname.startsWith("/billing/exceptions")) return "billing.exception.resolve";
   if (pathname.startsWith("/billing")) return "billing.prepaid.view";
   return null;
 }

@@ -97,6 +97,7 @@ function todayDate(): Date {
 
 /// Is the package open for normal use on `onDate`? (PKG10 expiry, PKG15 stoppage)
 function usable(pkg: { status: string; validUntil: Date | null; name: string }, onDate: Date): void {
+  if (pkg.status === "under_correction") throw new BillingError(`${pkg.name}'s invoice is being cancelled and replaced — its sessions are frozen until the replacement is issued`);
   if (pkg.status === "stop_requested") throw new BillingError(`${pkg.name} has a stop request under review — its sessions are frozen`);
   if (pkg.status === "stopped") throw new BillingError(`${pkg.name} was stopped — its unused sessions were retired`);
   if (pkg.validUntil && onDate > pkg.validUntil) {
@@ -134,10 +135,70 @@ export type GrantLine = {
 /// transaction — so the package exists exactly when the paid invoice does.
 export async function grantPackagesInTx(
   tx: Tx,
-  input: { invoiceId: string; leadId: string; entityId: string; branchId: string; issuedAt: Date; lines: GrantLine[]; actorId: string | null },
+  input: {
+    invoiceId: string;
+    leadId: string;
+    entityId: string;
+    branchId: string;
+    issuedAt: Date;
+    lines: GrantLine[];
+    actorId: string | null;
+    /// A replacement invoice (INV11): the cancelled invoice whose packages it takes over.
+    carryFromInvoiceId?: string | null;
+  },
 ): Promise<void> {
   const groups = new Map<string, GrantLine[]>();
   for (const l of input.lines) groups.set(l.packageGroup, [...(groups.get(l.packageGroup) ?? []), l]);
+
+  // C06 / PKG13: a corrected invoice carries the patient's packages — never re-grants them.
+  // A package on BOTH invoices keeps its sessions (delivered ones stay delivered) and moves
+  // to the replacement; its units are adjusted only by the difference. A package dropped
+  // from the replacement has its unused sessions retired. Only genuinely new packages are
+  // granted fresh.
+  const originals = input.carryFromInvoiceId
+    ? await tx.patientPackage.findMany({ where: { invoiceId: input.carryFromInvoiceId }, include: { items: true } })
+    : [];
+  const originalPkgId = new Map<string, string>(); // patient package id → BillingPackage id
+  for (const o of originals) {
+    const v = await tx.billingPackageVersion.findUnique({ where: { id: o.packageVersionId }, select: { packageId: true } });
+    if (v) originalPkgId.set(o.id, v.packageId);
+  }
+  const claimed = new Set<string>();
+  for (const [group, lines] of [...groups]) {
+    const v = await tx.billingPackageVersion.findUniqueOrThrow({ where: { id: lines[0].packageVersionId }, select: { packageId: true } });
+    const orig = originals.find((o) => !claimed.has(o.id) && originalPkgId.get(o.id) === v.packageId);
+    if (!orig) continue;
+    claimed.add(orig.id);
+    groups.delete(group);
+    for (const l of lines) {
+      const it = orig.items.find((i) => i.itemId === l.itemId);
+      if (!it) throw new BillingError(`${l.name} wasn't in the original package — sell it as a separate item`);
+      await lockItem(tx, it.id);
+      const b = (await unitBalances([it.id], tx)).get(it.id)!;
+      const diff = l.units - b.granted + b.retired;
+      if (diff > 0) {
+        await tx.packageUnitEvent.create({ data: { itemId: it.id, kind: "grant", units: diff, sourceKey: `grant:${input.invoiceId}:${l.lineIndex}`, reason: "corrected invoice", createdById: input.actorId } });
+      } else if (diff < 0) {
+        if (b.available < -diff) throw new BillingError(`${l.name}: the corrected package has fewer sessions than were already used or booked`);
+        await tx.packageUnitEvent.create({ data: { itemId: it.id, kind: "retire", units: -diff, sourceKey: `retire:${input.invoiceId}:${l.lineIndex}`, reason: "corrected invoice", createdById: input.actorId } });
+      }
+      // Delivered value already recognised stays; what remains is measured against the
+      // corrected net value (PKG14).
+      await tx.patientPackageItem.update({ where: { id: it.id }, data: { totalValue: new D(l.taxableValue), unitsGranted: l.units } });
+    }
+    await tx.patientPackage.update({ where: { id: orig.id }, data: { invoiceId: input.invoiceId, packageGroup: group, status: "active" } });
+  }
+  for (const o of originals.filter((x) => !claimed.has(x.id))) {
+    for (const it of o.items) {
+      await lockItem(tx, it.id);
+      const b = (await unitBalances([it.id], tx)).get(it.id)!;
+      for (const a of b.reservedFor) await tx.packageUnitEvent.create({ data: { itemId: it.id, kind: "release", units: 1, appointmentId: a, reason: "invoice cancelled", createdById: input.actorId } });
+      const left = b.available + b.reserved;
+      if (left > 0) await tx.packageUnitEvent.create({ data: { itemId: it.id, kind: "retire", units: left, sourceKey: `retire:${input.invoiceId}:${it.id}`, reason: "invoice cancelled; package not on the replacement", createdById: input.actorId } });
+    }
+    await tx.patientPackage.update({ where: { id: o.id }, data: { status: "stopped" } });
+  }
+
   for (const [group, lines] of groups) {
     const v = await tx.billingPackageVersion.findUniqueOrThrow({ where: { id: lines[0].packageVersionId } });
     const validFrom = dateColumn(istDateKey(input.issuedAt));

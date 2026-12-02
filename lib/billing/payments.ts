@@ -22,6 +22,7 @@ import { BILLING_CASH_DAILY_LIMIT } from "@/lib/billing/settings";
 import { BillingError } from "@/lib/billing/errors";
 import { entityForBranch } from "@/lib/billing/entities";
 import { creditAdvance, recordBalances, type Actor, type Balance } from "@/lib/billing/ledger";
+import { directLeft } from "@/lib/billing/directFunds";
 
 const D = Prisma.Decimal;
 type Tx = Prisma.TransactionClient;
@@ -505,7 +506,7 @@ export type PatientMoney = {
   phone: string;
   records: PrepaidRecordView[];
   /// Confirmed bill payments not yet applied to an invoice.
-  directUnapplied: { line: PaymentLine; available: string }[];
+  directUnapplied: { portionId: string; line: PaymentLine; available: string }[];
   pending: PaymentLine[];
   other: PaymentLine[];
   deliveryOrders: DoView[];
@@ -556,7 +557,8 @@ export async function patientMoney(leadId: string): Promise<PatientMoney | null>
     prisma.emiDeliveryOrder.findMany({ where: { leadId }, orderBy: { createdAt: "desc" }, include: { partner: { select: { name: true } } } }),
   ]);
   const bal = await recordBalances(records.map((r) => r.id));
-  const directPortions = sources.flatMap((s) => s.portions.filter((p) => p.purpose === "direct").map((p) => ({ p, s })));
+  const directPortions = sources.filter((s) => s.status === "confirmed").flatMap((s) => s.portions.filter((p) => p.purpose === "direct").map((p) => ({ p, s })));
+  const directMap = await directLeft(directPortions.map((x) => x.p.id));
 
   const recordViews: PrepaidRecordView[] = records.map((r) => ({
     id: r.id,
@@ -579,7 +581,9 @@ export async function patientMoney(leadId: string): Promise<PatientMoney | null>
     records: recordViews,
     // A direct portion isn't prepaid money — it never enters the prepaid ledger. It waits
     // whole until an invoice applies it (Phase 3 tracks that application on the invoice).
-    directUnapplied: directPortions.map(({ p, s }) => ({ line: line(s), available: new D(p.amount ?? s.amount).toFixed(2) })),
+    directUnapplied: directPortions
+      .map(({ p, s }) => ({ portionId: p.id, line: line(s), available: (directMap.get(p.id) ?? new D(0)).toFixed(2) }))
+      .filter((x) => Number(x.available) > 0),
     pending: sources.filter((s) => s.status === "pending").map(line),
     other: sources.filter((s) => s.status === "failed" || s.status === "rejected").map(line),
     deliveryOrders: dos.map((d) => ({

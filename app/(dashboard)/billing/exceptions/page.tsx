@@ -1,0 +1,100 @@
+import Link from "next/link";
+import { requireCapability } from "@/lib/authz";
+import { prisma } from "@/lib/prisma";
+import { formatIst } from "@/lib/datetime";
+import { openExceptions } from "@/lib/billing/reversals";
+import { ExceptionResolve } from "@/components/billing/ExceptionResolve";
+
+export const dynamic = "force-dynamic";
+
+// Accounts review (§3.4 PAY15, INV11, PAY10, PAY12): everything that needs Accounts —
+// cancellations waiting for an independent decision, refunds waiting for approval or
+// payout, and exceptions (a replacement's restricted residual, a reversal of money that
+// was already spent) to resolve. Route-guarded to billing.exception.resolve.
+
+const inr = (v: string | number) => `₹${Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const KIND: Record<string, string> = { replacement_residual: "Replacement residual", reversal_after_use: "Reversal of spent money" };
+
+export default async function AccountsReviewPage() {
+  await requireCapability("billing.exception.resolve");
+  const [exceptions, cancellations, refunds] = await Promise.all([
+    openExceptions(),
+    prisma.invoiceCorrection.findMany({ where: { status: "requested" }, orderBy: { requestedAt: "asc" }, include: { invoice: { select: { id: true, number: true, grandTotal: true, lead: { select: { name: true } } } } } }),
+    prisma.refundRequest.findMany({ where: { status: { in: ["requested", "approved", "processing"] } }, orderBy: { requestedAt: "asc" } }),
+  ]);
+  const refundLeads = await prisma.lead.findMany({ where: { id: { in: refunds.map((r) => r.leadId) } }, select: { id: true, name: true } });
+  const open = exceptions.filter((e) => e.status === "open");
+  const resolved = exceptions.filter((e) => e.status !== "open").slice(0, 20);
+
+  return (
+    <div className="space-y-6">
+      <div className="space-y-1">
+        <div className="cara-eyebrow">Billing</div>
+        <h1 className="cara-title">Accounts review</h1>
+        <p className="cara-note">Corrections, refunds and money exceptions waiting for Accounts. Nothing here edits an issued invoice or creates a refund of one.</p>
+      </div>
+
+      <div className="cara-card space-y-3 p-5">
+        <div className="cara-sec-hd">Invoice cancellations to decide ({cancellations.length})</div>
+        {cancellations.length === 0 && <p className="cara-note">None.</p>}
+        {cancellations.map((c) => (
+          <div key={c.id} className="text-sm">
+            <Link href={`/billing/invoices/${c.invoice.id}`} className="font-mono underline">
+              {c.invoice.number}
+            </Link>{" "}
+            · {c.invoice.lead.name} · {inr(c.invoice.grandTotal.toFixed(2))} <span className="cara-note">— {c.reason} · asked {formatIst(c.requestedAt)}</span>
+          </div>
+        ))}
+      </div>
+
+      <div className="cara-card space-y-3 p-5">
+        <div className="cara-sec-hd">Refunds in progress ({refunds.length})</div>
+        {refunds.length === 0 && <p className="cara-note">None.</p>}
+        {refunds.map((r) => (
+          <div key={r.id} className="text-sm">
+            <span className="cara-badge">{r.status}</span>{" "}
+            <Link href={`/billing/patients/${r.leadId}`} className="underline">
+              {refundLeads.find((l) => l.id === r.leadId)?.name ?? "Patient"}
+            </Link>{" "}
+            · {inr(r.amount.toFixed(2))} to {r.beneficiaryName} <span className="cara-note">— {r.reason} · asked {formatIst(r.requestedAt)}</span>
+          </div>
+        ))}
+      </div>
+
+      <div className="cara-card space-y-3 p-5">
+        <div className="cara-sec-hd">Open exceptions ({open.length})</div>
+        {open.length === 0 && <p className="cara-note">Nothing to resolve.</p>}
+        {open.map((e) => (
+          <div key={e.id} className="space-y-2 border-t border-black/10 pt-2 text-sm dark:border-white/10">
+            <div>
+              <strong>{KIND[e.kind] ?? e.kind}</strong>
+              {e.amount && <> · {inr(e.amount)}</>}
+              {e.leadId && (
+                <>
+                  {" · "}
+                  <Link href={`/billing/patients/${e.leadId}`} className="underline">
+                    {e.patientName}
+                  </Link>
+                </>
+              )}
+              <span className="cara-note"> · {formatIst(e.createdAt)}</span>
+            </div>
+            <div className="cara-note">{e.summary}</div>
+            <ExceptionResolve id={e.id} />
+          </div>
+        ))}
+      </div>
+
+      {resolved.length > 0 && (
+        <div className="cara-card space-y-2 p-5">
+          <div className="cara-sec-hd">Recently resolved</div>
+          {resolved.map((e) => (
+            <div key={e.id} className="text-sm">
+              {KIND[e.kind] ?? e.kind} {e.amount && inr(e.amount)} · {e.patientName} <span className="cara-note">— {e.resolution}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

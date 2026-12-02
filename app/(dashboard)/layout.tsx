@@ -50,6 +50,7 @@ export default async function DashboardLayout({
         can(role, "billing.prepaid.view") && { href: "/billing/payments", label: "Payments" },
         can(role, "billing.prepaid.view") && { href: "/billing/invoices", label: "Invoices" },
         can(role, "billing.package.view") && { href: "/billing/patient-packages", label: "Patient packages" },
+        can(role, "billing.exception.resolve") && { href: "/billing/exceptions", label: "Accounts review" },
         can(role, "appointments.view") && schedulingOn && { href: "/appointments", label: "Appointments" },
         !!viewer?.id && { href: "/calendar", label: "My calendar" },
       ].filter(Boolean) as NavItem[],
