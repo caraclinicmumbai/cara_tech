@@ -10,6 +10,7 @@ import { BillingError } from "@/lib/billing/errors";
 import {
   createBill,
   addLine,
+  addPackage,
   updateLine,
   removeLine,
   setBillDiscount,
@@ -60,6 +61,10 @@ export async function createBillAction(input: { leadId: string; branchId: string
 
 export async function addLineAction(previewId: string, itemId: string, quantity: string) {
   return editing(previewId, `addLine ${previewId}`, (a) => addLine({ previewId, itemId, quantity, actor: a }));
+}
+
+export async function addPackageAction(previewId: string, packageId: string) {
+  return editing(previewId, `addPackage ${previewId}`, (a) => addPackage({ previewId, packageId, actor: a }));
 }
 
 export async function updateLineAction(previewId: string, lineId: string, edit: LineEdit) {

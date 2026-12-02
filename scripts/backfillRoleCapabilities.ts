@@ -69,6 +69,10 @@ const NEW_CAPABILITIES: Capability[] = [
   "billing.bill",
   "billing.invoice.issue",
   "billing.discount.approve",
+  "billing.package.view",
+  "billing.package.manage",
+  "billing.package.signoff",
+  "billing.package.approve",
 ];
 
 /// Every capability that now gates a top-level route. A customised role missing one of

@@ -5,11 +5,12 @@
 // discounts — never a tax amount. Issuing sends the exact calculation the person is
 // looking at (its hash): if anything changed underneath, the server refuses rather than
 // charge a total nobody reviewed.
-import { useMemo, useState, useTransition } from "react";
+import { Fragment, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   addLineAction,
+  addPackageAction,
   updateLineAction,
   removeLineAction,
   setBillDiscountAction,
@@ -22,6 +23,7 @@ import {
 import type { BillView } from "@/lib/billing/bills";
 
 export type ItemOption = { id: string; code: string; name: string; price: string; priceMode: string; unit: string; gstRate: string };
+export type PackageOption = { id: string; code: string; name: string; total: string; summary: string };
 
 type Result = { ok: boolean; error?: string; info?: string };
 
@@ -69,6 +71,7 @@ function LineRow({ bill, line, calc, editable }: { bill: BillView; line: BillVie
           <span className="font-mono">{calc?.itemCode}</span> · {calc?.hsnSac} · {calc?.gstRate}% ·{" "}
           {calc?.priceMode === "inclusive" ? "price incl. GST" : "+ GST"}
           {line.priceSource === "branch" && " · branch price"}
+          {line.packageGroup && " · package allocation"}
           {line.surgeryCategory && " · fixed surgery price"}
         </div>
         {line.stale && <div className="text-xs text-danger">{line.stale}</div>}
@@ -89,16 +92,16 @@ function LineRow({ bill, line, calc, editable }: { bill: BillView; line: BillVie
         <Note msg={msg} />
       </td>
       <td>
-        <input className="cara-input w-20!" value={qty} disabled={!editable} onChange={(e) => setQty(e.target.value)} onBlur={() => qty !== line.quantity && save({ quantity: qty })} />
+        <input className="cara-input w-20!" value={qty} disabled={!editable || !!line.packageGroup} onChange={(e) => setQty(e.target.value)} onBlur={() => qty !== line.quantity && save({ quantity: qty })} />
         <div className="cara-note">{line.unit}</div>
       </td>
       <td className="whitespace-nowrap">{inr(line.unitPrice)}</td>
       <td>
         <input
           className="cara-input w-28!"
-          placeholder="same"
+          placeholder={line.packageGroup ? "package price" : "same"}
           value={fp}
-          disabled={!editable}
+          disabled={!editable || !!line.packageGroup}
           onChange={(e) => setFp(e.target.value)}
           onBlur={() => (fp || "") !== (line.finalUnitPrice ?? "") && (fp === "" ? save({ finalUnitPrice: null }) : reason.trim() && save({ finalUnitPrice: fp, finalPriceReason: reason }))}
         />
@@ -140,7 +143,7 @@ function LineRow({ bill, line, calc, editable }: { bill: BillView; line: BillVie
       <td>
         {editable && (
           <button type="button" className="text-xs underline" disabled={pending} onClick={() => run(() => removeLineAction(bill.id, line.id))}>
-            remove
+            {line.packageGroup ? "remove package" : "remove"}
           </button>
         )}
       </td>
@@ -148,7 +151,7 @@ function LineRow({ bill, line, calc, editable }: { bill: BillView; line: BillVie
   );
 }
 
-function AddItem({ billId, options }: { billId: string; options: ItemOption[] }) {
+function AddItem({ billId, options, packages }: { billId: string; options: ItemOption[]; packages: PackageOption[] }) {
   const { run, pending, msg } = useRun();
   const [q, setQ] = useState("");
   const shown = useMemo(() => {
@@ -156,9 +159,34 @@ function AddItem({ billId, options }: { billId: string; options: ItemOption[] })
     if (t.length < 2) return [];
     return options.filter((o) => o.name.toLowerCase().includes(t) || o.code.toLowerCase().includes(t)).slice(0, 12);
   }, [q, options]);
+  const shownPkgs = useMemo(() => {
+    const t = q.trim().toLowerCase();
+    if (t.length < 2) return [];
+    return packages.filter((o) => o.name.toLowerCase().includes(t) || o.code.toLowerCase().includes(t) || o.summary.toLowerCase().includes(t)).slice(0, 6);
+  }, [q, packages]);
   return (
     <div className="space-y-2">
       <input className="cara-input max-w-md" placeholder={`Add a service or product — type 2+ letters (${options.length} on sale here)`} value={q} onChange={(e) => setQ(e.target.value)} />
+      {shownPkgs.length > 0 && (
+        <ul className="max-w-2xl divide-y divide-black/5 rounded border border-black/10 text-sm dark:divide-white/10 dark:border-white/10">
+          {shownPkgs.map((o) => (
+            <li key={o.id}>
+              <button
+                type="button"
+                disabled={pending}
+                className="flex w-full justify-between gap-3 px-3 py-2 text-left hover:bg-black/5 dark:hover:bg-white/5"
+                onClick={() => run(() => addPackageAction(billId, o.id), () => setQ(""))}
+              >
+                <span>
+                  <span className="cara-badge cara-badge-info">Package</span> {o.name}
+                  <span className="cara-note block">{o.summary}</span>
+                </span>
+                <span className="cara-note whitespace-nowrap">{inr(o.total)} + GST</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       {shown.length > 0 && (
         <ul className="max-w-2xl divide-y divide-black/5 rounded border border-black/10 text-sm dark:divide-white/10 dark:border-white/10">
           {shown.map((o) => (
@@ -180,7 +208,7 @@ function AddItem({ billId, options }: { billId: string; options: ItemOption[] })
           ))}
         </ul>
       )}
-      {q.trim().length >= 2 && shown.length === 0 && <p className="cara-note">No item on sale at this branch matches. Missing items are added by Admin in the price & tax master.</p>}
+      {q.trim().length >= 2 && shown.length === 0 && shownPkgs.length === 0 && <p className="cara-note">No item on sale at this branch matches. Missing items are added by Admin in the price & tax master.</p>}
       <Note msg={msg} />
     </div>
   );
@@ -288,6 +316,7 @@ function Funding({ bill, editable }: { bill: BillView; editable: boolean }) {
 export function BillEditor({
   bill,
   options,
+  packages,
   canEdit,
   canIssue,
   canApprove,
@@ -295,6 +324,7 @@ export function BillEditor({
 }: {
   bill: BillView;
   options: ItemOption[];
+  packages: PackageOption[];
   canEdit: boolean;
   canIssue: boolean;
   canApprove: boolean;
@@ -345,13 +375,29 @@ export function BillEditor({
               </tr>
             </thead>
             <tbody>
-              {bill.lines.map((l) => (
-                <LineRow key={`${l.id}:${l.quantity}:${l.finalUnitPrice}:${l.discountValue}`} bill={bill} line={l} calc={c?.lines.find((x) => x.key === l.id)} editable={editable} />
+              {bill.lines.map((l, i) => (
+                <Fragment key={`${l.id}:${l.quantity}:${l.finalUnitPrice}:${l.discountValue}`}>
+                  {l.packageGroup && bill.lines[i - 1]?.packageGroup !== l.packageGroup && (
+                    <tr>
+                      <td colSpan={9} className="font-medium">
+                        <span className="cara-badge cara-badge-info">Package</span> {l.packageName} <span className="cara-note">— sessions are added to the patient&apos;s package when this invoice is paid and issued</span>
+                      </td>
+                    </tr>
+                  )}
+                  <LineRow bill={bill} line={l} calc={c?.lines.find((x) => x.key === l.id)} editable={editable} />
+                </Fragment>
               ))}
             </tbody>
           </table>
         )}
-        {editable && <AddItem billId={bill.id} options={options} />}
+        {editable && <AddItem billId={bill.id} options={options} packages={packages} />}
+        {bill.notes.length > 0 && (
+          <div className="cara-callout cara-callout-info space-y-1 text-sm">
+            {bill.notes.map((n) => (
+              <div key={n}>{n}</div>
+            ))}
+          </div>
+        )}
         <Note msg={top.msg} />
       </div>
 

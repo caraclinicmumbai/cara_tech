@@ -176,6 +176,16 @@ export const CAPABILITIES = [
   "billing.bill",
   "billing.invoice.issue",
   "billing.discount.approve",
+  // Packages (§3.4 PKG). `package.view` = see a patient's packages and sessions — given to
+  // the clinical roles too, without any payment visibility. `package.manage` = book a
+  // session for an appointment, release it, hand over an included product, request an
+  // extension or a stop. `package.signoff` = record a treatment as performed (the only way
+  // a session is used — PKG07). `package.approve` = decide extensions and stops; never
+  // your own request.
+  "billing.package.view",
+  "billing.package.manage",
+  "billing.package.signoff",
+  "billing.package.approve",
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -306,6 +316,10 @@ export const CAPABILITY_GROUPS: {
       { key: "billing.bill", label: "Prepare bills (items, final price, discounts, funding)" },
       { key: "billing.invoice.issue", label: "Issue paid invoices" },
       { key: "billing.discount.approve", label: "Approve discounts beyond the limit" },
+      { key: "billing.package.view", label: "View patient packages & sessions" },
+      { key: "billing.package.manage", label: "Book / release sessions, hand over products, request changes" },
+      { key: "billing.package.signoff", label: "Sign off a treatment as performed" },
+      { key: "billing.package.approve", label: "Approve package extensions & stops" },
     ],
   },
 ];
@@ -340,6 +354,8 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "billing.payment.record",
     "billing.bill",
     "billing.invoice.issue",
+    "billing.package.view",
+    "billing.package.manage",
   ],
   telecaller: [
     "leads.view",
@@ -371,6 +387,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     // (final price within their limit); the desk issues it.
     "billing.prepaid.view",
     "billing.bill",
+    "billing.package.view",
   ],
   telecalling_head: [
     "leads.view",
@@ -405,6 +422,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "appointments.bookAnyBranch",
     "billing.prepaid.view",
     "billing.bill",
+    "billing.package.view",
   ],
   branch_manager: [
     "leads.view",
@@ -458,6 +476,9 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "billing.bill",
     "billing.invoice.issue",
     "billing.discount.approve",
+    "billing.package.view",
+    "billing.package.manage",
+    "billing.package.approve",
   ],
   sales_head: [
     "leads.view",
@@ -504,6 +525,8 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "billing.prepaid.view",
     "billing.bill",
     "billing.discount.approve",
+    "billing.package.view",
+    "billing.package.approve",
   ],
 
   // ── The post-sales / clinical roles (§post-sales). Note what is ABSENT from all
@@ -518,12 +541,16 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "appointments.checkin",
     "appointments.viewIntake",
     "appointments.verifyIntake",
+    "billing.package.view",
+    "billing.package.signoff",
   ],
   ot_team: [
     "postsales.view",
     // The OT team drives Pre-Op → Surgery Done and records the surgery date.
     "postsales.manage",
     "appointments.view",
+    "billing.package.view",
+    "billing.package.signoff",
   ],
   post_sales_consultant: [
     "postsales.view",
@@ -533,6 +560,9 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "appointments.book",
     "appointments.viewIntake",
     "appointments.verifyIntake",
+    "billing.package.view",
+    "billing.package.manage",
+    "billing.package.signoff",
   ],
   accounts: [
     "billing.prepaid.view",
@@ -542,6 +572,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "billing.bill",
     "billing.invoice.issue",
     "audit.view",
+    "billing.package.view",
   ],
 };
 
@@ -645,6 +676,8 @@ export function routeCapability(pathname: string): Capability | null {
   if (pathname.startsWith("/quotes")) return "quotes.view";
   if (pathname.startsWith("/billing/items")) return "billing.master";
   if (pathname.startsWith("/billing/entities")) return "billing.master";
+  if (pathname.startsWith("/billing/packages")) return "billing.master";
+  if (pathname.startsWith("/billing/patient-packages")) return "billing.package.view";
   if (pathname.startsWith("/billing")) return "billing.prepaid.view";
   return null;
 }

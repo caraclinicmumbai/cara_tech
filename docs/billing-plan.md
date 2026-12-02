@@ -84,7 +84,7 @@ PAY06, ENO02, ENO04; T02, T03, T07, T11–T13, C01, X01–X05.
   transport. Quote maths moves to the shared engine. Quote conversion via the existing
   path when an invoice references a quote.
 
-### Phase 4 — Packages and the session ledger
+### Phase 4 — Packages and the session ledger ✅ built on `dev`
 PKG01–PKG11, PKG13–PKG15, ENO07, ENO14; T16–T24, C06.
 - Package master (components, allocation, validity), patient package created on paid
   invoice, unit ledger (grant/reserve/release/consume/reverse/retire) with the
@@ -129,6 +129,9 @@ PKG12, PC08, ENO08, ENO19, ENO20, NFR01–06; D06, X09, X18–X22.
 | D13 | Issuing | One database transaction (no external call in B2C), so an invoice either fully exists or doesn't; retry returns it. Holds are kept for refunds/disputes. | INV07, INV10. |
 | D14 | Discount authority | One limit (10% below the approved price, override + discounts combined, per line); beyond it a different person with `billing.discount.approve` approves that exact calculation. | BIL06, T03 — per-role limits await CARA's numbers. |
 | D15 | Stocked products | The desk confirms "in hand to supply" per line until inventory exists. | BIL04/BIL11 without a stock module. |
+| D16 | Package pricing | Components carry an allocated tax-exclusive base per unit; each is taxed at its own item rate; quantities and prices fixed on the bill (discounts allowed); only a product may be ₹0. | INV04, PKG01, BIL11. |
+| D17 | When a session counts as used | Only a clinician's signed sign-off (with attestation) — appointment "completed" is not enough. Booking is done from the package page. | PKG07, ENO07. |
+| D18 | Bookings vs failed hooks | A booking counts only while its appointment is live, so a failed cancel/reschedule hook frees the session rather than double-holding it. | PKG06, G05. |
 
 ## Decisions only CARA can make (needed before go-live, not before building)
 

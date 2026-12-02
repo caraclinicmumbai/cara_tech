@@ -271,3 +271,91 @@ lists issued invoices and bills in progress.
   limits, floors and non-stacking rules aren't configurable yet.
 - Excess on a bill payment stays as "waiting for an invoice" (usable on the next bill);
   reclassifying it into prepaid or refunding it (PAY09) is Phase 5.
+
+## Phase 4 — Packages and the session ledger (built, `dev`)
+
+### Trigger
+
+Admin defines packages (Administration → **Packages**). The desk sells one by adding it to a
+bill. Once the invoice is paid and issued, the patient's package appears on their money
+page and under Desk → **Patient packages**, where sessions are booked, signed off and
+managed.
+
+### Step by step
+
+1. **Package master** (`/billing/packages`, `billing.master`): code, name, validity in days
+   (from the invoice date), cancellation terms, branches, and components — an item from
+   the price master, a number of units, and an allocated selling base per unit (before
+   GST). Only a product may be included at ₹0 (a care kit). Versioned like items;
+   publishing needs validity, terms and every component on sale with complete tax setup.
+2. **Selling**: on a bill, the item search also finds packages. Adding one creates a
+   group of component lines priced at their allocations, each taxed at its own item's
+   rate (INV04). Quantities and prices are fixed (discounts allowed); removing any line
+   removes the package. An included kit needs no stock confirmation at sale — it's
+   handed over later.
+3. **Activation** (PKG03): the patient's package (`PatientPackage` + items + `grant`
+   events) is written INSIDE the invoice-issue transaction. No paid invoice, no
+   sessions; a replayed issue grants nothing twice. Validity runs from the invoice date.
+4. **Session ledger** (PKG05) — append-only `PackageUnitEvent`s: grant, reserve, release,
+   consume, reverse, retire. Balances are derived:
+   available = granted − (consumed − reversed) − retired − booked.
+5. **Booking** (PKG06): on the package page, book a session for one of the patient's
+   upcoming appointments at a branch under the package's GSTIN. Item rows are locked, so
+   two branches racing for the last session can't both get it. **Rescheduling** moves the
+   booking to the new appointment (one session, never two); **cancel / no-show** releases
+   it (PKG08). A booking counts only while its appointment is live — if a hook ever
+   fails, the session frees itself rather than being held twice.
+6. **Sign-off** (PKG07, ENO07): a session is used ONLY when a clinician
+   (`billing.package.signoff`) signs it off under their own login with an explicit
+   attestation — never from an appointment status or a CRM stage. Signing the same
+   appointment twice is one use. A missed visit can't be signed off. A signed
+   correction reverses one sign-off, once.
+7. **Delivered value** (PKG14): each sign-off recognises its share of the package's net
+   (post-discount, pre-GST) value, cumulative and rounded so all units add up exactly to
+   the total (e.g. ₹8,999.99 over 3 → 3,000.00 + 2,999.99 + 3,000.00).
+8. **Products** in a package are recorded as handed over by the desk — once.
+9. **Branches** (PKG11/PKG12): any branch under the same GSTIN can book and deliver; a
+   different GSTIN is refused with "Transfer approval required"; a branch with no GSTIN
+   set up is refused too.
+10. **Extension** (PKG10): requested with a reason and new date, decided by someone else
+    (`billing.package.approve`); the original end date is kept. An expired package can't
+    be booked or used.
+11. **Stopping** (PKG15): a stop request freezes the package at once; approval (by someone
+    else) releases its bookings and retires every unused session once. Completed sessions,
+    the invoice and all money stay exactly as they were — no refund, credit or prepaid
+    reload is created.
+12. **Already paid** (BIL04, PKG09): a bill charging for an item the patient has unused
+    package sessions of shows a note — not a block, since an add-on can be genuine.
+
+### Key files
+
+| File | Role |
+|---|---|
+| `lib/billing/packageMaster.ts` | Package versions, validation, publish/retire, `resolvePackage`, `packagesOnSale` |
+| `lib/billing/packages.ts` | `grantPackagesInTx`, `unitBalances`, `reserveUnit`, `releaseForAppointment`, `moveReservations`, `recordDelivery`, `reverseDelivery`, `requestChange`/`decideChange`, read models, `coverageFor` |
+| `lib/billing/bills.ts` | `addPackage`, package lines, grant at issue, coverage notes |
+| `lib/scheduling/billing.ts`, `lib/scheduling/booking.ts` | Release on cancel/no-show; move on reschedule |
+| `app/(dashboard)/billing/packages/**`, `billing/patient-packages/**` | Screens + actions |
+| `prisma/migrations/20261202120000_billing_packages` | Package master, patient packages, unit events, change requests |
+
+### Configuration
+
+| Capability | Default roles |
+|---|---|
+| `billing.package.view` | front desk, telecaller, telecalling head, branch manager, sales head, accounts, doctor, OT team, post-sales consultant |
+| `billing.package.manage` | front desk, branch manager, post-sales consultant |
+| `billing.package.signoff` | doctor, OT team, post-sales consultant |
+| `billing.package.approve` | branch manager, sales head |
+
+### Limitations
+
+- Sessions are booked from the package page, not from the appointment booking screen
+  (and a booking doesn't yet show its package on the calendar card).
+- The older appointment-completion `RevenueEvent` (quote-based, for an external export)
+  is unchanged and still fires on "completed"; the PRD's delivered value is the package
+  ledger's signed sign-offs. A delivered/deferred revenue report comes in Phase 6.
+- No partial-delivery or medically-postponed status of its own (PKG08) — a postponed
+  visit is cancelled/rescheduled, which releases the session.
+- Upgrades / substitutions (PKG13) and invoice cancellation affecting a package (C06)
+  come with Phase 5. Cross-GSTIN transfer requests (PKG12's Accounts request) — Phase 7.
+- Membership & loyalty (PKG16, P1) not built.

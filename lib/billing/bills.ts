@@ -27,6 +27,9 @@ import { entityForBranch } from "@/lib/billing/entities";
 import { lockRecords, portionBalances, recordBalances, type Actor } from "@/lib/billing/ledger";
 import { MODE_LABELS } from "@/lib/billing/payments";
 import { recordInvoice } from "@/lib/invoices";
+import { randomUUID } from "node:crypto";
+import { resolvePackage } from "@/lib/billing/packageMaster";
+import { grantPackagesInTx, coverageFor, type GrantLine } from "@/lib/billing/packages";
 
 const D = Prisma.Decimal;
 type Dec = Prisma.Decimal;
@@ -116,7 +119,8 @@ async function engineLines(lines: LineRow[], db: Db): Promise<{ input: CalcLineI
       name: v.name,
       kind: v.item.kind as "service" | "product",
       hsnSac: v.hsnSac,
-      priceMode: v.priceMode as PriceMode | null,
+      // A package component is priced at its allocated base, which is always tax-exclusive.
+      priceMode: (l.priceMode ?? v.priceMode) as PriceMode | null,
       gstRate: v.gstRate?.toString() ?? null,
       unitPrice: l.unitPrice.toFixed(2),
       quantity: l.quantity.toString(),
@@ -245,6 +249,11 @@ export async function updateLine(lineId: string, edit: LineEdit, actor: Actor): 
   const line = await prisma.billingPreviewLine.findUnique({ where: { id: lineId } });
   if (!line) throw new BillingError("Line not found");
   await draftOf(line.previewId);
+  // A package's units and allocated prices ARE the package (PKG01): changing them would be
+  // selling something else. Discounts are still allowed — they're visible and approved.
+  if (line.packageGroup && (edit.quantity !== undefined || edit.finalUnitPrice !== undefined)) {
+    throw new BillingError("A package's quantities and prices are fixed — use a discount, or add the item separately");
+  }
   const data: Prisma.BillingPreviewLineUpdateInput = {};
   if (edit.quantity !== undefined) data.quantity = parseQty(edit.quantity);
   if (edit.finalUnitPrice !== undefined) {
@@ -281,8 +290,38 @@ export async function removeLine(lineId: string): Promise<void> {
   const line = await prisma.billingPreviewLine.findUnique({ where: { id: lineId } });
   if (!line) return;
   await draftOf(line.previewId);
-  await prisma.billingPreviewLine.delete({ where: { id: lineId } });
+  // Removing any line of a package removes the whole package.
+  if (line.packageGroup) await prisma.billingPreviewLine.deleteMany({ where: { previewId: line.previewId, packageGroup: line.packageGroup } });
+  else await prisma.billingPreviewLine.delete({ where: { id: lineId } });
   await touch(line.previewId);
+}
+
+/// Add a package (PKG01): one line per component, at its allocated base, taxed at the
+/// component item's own rate (INV04). All its lines share one group — the package is
+/// added, discounted and removed as a whole.
+export async function addPackage(input: { previewId: string; packageId: string; actor: Actor }): Promise<void> {
+  const p = await draftOf(input.previewId);
+  const r = await resolvePackage(input.packageId, { branchId: p.branchId, at: new Date() });
+  if (!r.ok) throw new BillingError(r.reason);
+  const group = randomUUID();
+  const max = await prisma.billingPreviewLine.aggregate({ where: { previewId: p.id }, _max: { sortOrder: true } });
+  let order = (max._max.sortOrder ?? 0) + 1;
+  await prisma.billingPreviewLine.createMany({
+    data: r.components.map((c) => ({
+      previewId: p.id,
+      sortOrder: order++,
+      itemId: c.item.line.itemId,
+      itemVersionId: c.item.line.itemVersionId,
+      unitPrice: new D(c.allocatedUnitBase),
+      priceSource: "package",
+      quantity: new D(c.units),
+      packageVersionId: r.versionId,
+      packageGroup: group,
+      priceMode: "exclusive",
+    })),
+  });
+  await touch(p.id);
+  await writeAudit({ actorId: input.actor.id, actorEmail: input.actor.email, action: "billing.bill.addPackage", entityType: "billing_preview", entityId: p.id, newValue: r.name, meta: { packageId: r.packageId, versionId: r.versionId, group } });
 }
 
 export async function setBillDiscount(previewId: string, type: "percent" | "amount" | null, value: string | null): Promise<void> {
@@ -306,7 +345,8 @@ export async function refreshPrices(previewId: string, actor: Actor): Promise<{ 
   for (const l of lines) {
     const r = res.get(l.itemId)!;
     if (!r.ok) throw new BillingError(r.reason);
-    const price = new D(String(r.line.unitPrice));
+    // A package line keeps its allocated price; only the item's tax terms refresh.
+    const price = l.packageGroup ? l.unitPrice : new D(String(r.line.unitPrice));
     if (r.line.itemVersionId !== l.itemVersionId || !price.equals(l.unitPrice)) {
       changed.push({ name: r.line.name, from: l.unitPrice.toFixed(2), to: price.toFixed(2) });
       await prisma.billingPreviewLine.update({ where: { id: l.id }, data: { itemVersionId: r.line.itemVersionId, unitPrice: price, priceSource: r.priceSource } });
@@ -405,7 +445,12 @@ export type BillView = {
     stockConfirmed: boolean;
     /// The terms in force now differ from what the line captured.
     stale: string | null;
+    /// Set for a package's component lines — shown and removed as one package.
+    packageGroup: string | null;
+    packageName: string | null;
   }[];
+  /// Things worth knowing that don't block issuing — e.g. "already in their package".
+  notes: string[];
   billDiscountType: string | null;
   billDiscountValue: string | null;
   funding: { kind: string; id: string; label: string; amount: string; available: string }[];
@@ -468,14 +513,23 @@ export async function loadBill(previewId: string): Promise<BillView | null> {
   const limitPct = await getNumberSetting(BILLING_DISCOUNT_LIMIT_PCT);
   const options = p.status === "draft" ? await fundingOptions(p.leadId, p.entityId) : [];
   const current = p.status === "draft" ? await resolveItems(p.lines.map((l) => l.itemId), { branchId: p.branchId, at: new Date() }) : new Map();
+  const now = new Date();
+  const pkgVersions = await prisma.billingPackageVersion.findMany({
+    where: { id: { in: [...new Set(p.lines.map((l) => l.packageVersionId).filter((x): x is string => !!x))] } },
+    select: { id: true, name: true, status: true, effectiveTo: true },
+  });
 
   const lines = p.lines.map((l) => {
     const m = meta.get(l.id);
     const r = current.get(l.itemId);
+    const pv = l.packageVersionId ? pkgVersions.find((x) => x.id === l.packageVersionId) : undefined;
     let stale: string | null = null;
     if (p.status === "draft" && r) {
       if (!r.ok) stale = r.reason;
-      else if (r.line.itemVersionId !== l.itemVersionId || !new D(String(r.line.unitPrice)).equals(l.unitPrice)) {
+      else if (l.packageGroup) {
+        if (!pv || pv.status !== "published" || (pv.effectiveTo && pv.effectiveTo <= now)) stale = `${pv?.name ?? "This package"} is no longer sold — remove it and add the current one`;
+        else if (r.line.itemVersionId !== l.itemVersionId) stale = `${r.line.name}'s tax terms changed — refresh prices`;
+      } else if (r.line.itemVersionId !== l.itemVersionId || !new D(String(r.line.unitPrice)).equals(l.unitPrice)) {
         stale = `Price list changed: now ${rupees(new D(String(r.line.unitPrice)))} (bill has ${rupees(l.unitPrice)}) — refresh prices`;
       }
     }
@@ -494,8 +548,23 @@ export async function loadBill(previewId: string): Promise<BillView | null> {
       discountValue: l.discountValue?.toString() ?? null,
       stockConfirmed: l.stockConfirmed,
       stale,
+      packageGroup: l.packageGroup,
+      packageName: pv?.name ?? null,
     };
   });
+
+  // BIL04 / PKG09: say so before charging for something the patient already has paid,
+  // unused sessions of under this GSTIN. Not a block — an add-on can be genuine.
+  const notes: string[] = [];
+  if (p.status === "draft") {
+    const single = p.lines.filter((l) => !l.packageGroup);
+    const cover = await coverageFor(p.leadId, p.entityId, single.map((l) => l.itemId));
+    for (const l of single) {
+      const c = cover.get(l.itemId);
+      const name = calc?.lines.find((x) => x.key === l.id)?.name ?? "This item";
+      if (c) notes.push(`${name}: ${p.lead.name} already has ${c.map((x) => `${x.available} unused in “${x.packageName}”`).join(", ")} — use a package session instead of charging again, unless this is a separate add-on.`);
+    }
+  }
 
   const funding = p.funding.map((f) => {
     const id = (f.kind === "prepaid" ? f.recordId : f.portionId)!;
@@ -513,7 +582,9 @@ export async function loadBill(previewId: string): Promise<BillView | null> {
   if (p.status === "draft") {
     if (error) blockers.push(error);
     for (const l of lines) if (l.stale) blockers.push(l.stale);
-    for (const l of lines) if (l.stockTracked && !l.stockConfirmed) blockers.push("Confirm each stocked product is in hand to supply");
+    // An included package product (a care kit) is handed over later through the package,
+    // so only separately sold products need confirming now.
+    for (const l of lines) if (l.stockTracked && !l.packageGroup && !l.stockConfirmed) blockers.push("Confirm each stocked product is in hand to supply");
     if (needsApproval && !approval) blockers.push(`A discount goes beyond ${limitPct}% of the approved price — needs approval from someone else`);
     if (!entity.invoicePrefix) blockers.push(`${entity.code} has no invoice prefix yet — set it under Billing entities`);
     for (const f of funding) if (new D(f.amount).greaterThan(f.available)) blockers.push(`Only ${rupees(f.available)} is available on ${f.label}`);
@@ -546,6 +617,7 @@ export async function loadBill(previewId: string): Promise<BillView | null> {
     needsApproval,
     approved: approval ? { by: approvedBy ?? "approver", reason: approval.reason } : null,
     blockers: [...new Set(blockers)],
+    notes,
     invoiceId: p.invoice?.id ?? null,
     createdById: p.createdById,
   };
@@ -575,7 +647,8 @@ export async function issueInvoice(input: { previewId: string; expectedHash: str
       async (tx) => {
         // 1. The bill.
         await tx.$queryRaw`SELECT id FROM "BillingPreview" WHERE id = ${input.previewId} FOR UPDATE`;
-        const p = await tx.billingPreview.findUniqueOrThrow({ where: { id: input.previewId }, include: { funding: true, invoice: { select: { id: true, number: true } } } });
+        const p = await tx.billingPreview.findUniqueOrThrow({ where: { id: input.previewId }, include: { funding: true, lines: true, invoice: { select: { id: true, number: true } } } });
+        const lineById = new Map(p.lines.map((l) => [l.id, l]));
         if (p.invoice) return { invoiceId: p.invoice.id, number: p.invoice.number, created: false };
         if (p.status !== "draft") throw new BillingError("This bill was abandoned");
         const { calc } = await calcBill(p.id, tx);
@@ -720,6 +793,8 @@ export async function issueInvoice(input: { previewId: string; expectedHash: str
                 sgst: new D(l.sgst),
                 igst: new D(l.igst),
                 gross: new D(l.gross),
+                packageVersionId: lineById.get(l.key)?.packageVersionId ?? null,
+                packageGroup: lineById.get(l.key)?.packageGroup ?? null,
               })),
             },
           },
@@ -732,6 +807,17 @@ export async function issueInvoice(input: { previewId: string; expectedHash: str
               data: { recordId: a.recordId!, portionId: a.portionId, kind: "redeem", amount: a.amount, refType: "invoice", refId: inv.id, createdById: input.actor.id ?? null },
             });
           }
+        }
+        // 6. Packages: granted HERE, with the paid invoice, or not at all (PKG03).
+        const grants: GrantLine[] = [];
+        calc.lines.forEach((l, i) => {
+          const pl = lineById.get(l.key);
+          if (pl?.packageGroup && pl.packageVersionId) {
+            grants.push({ packageGroup: pl.packageGroup, packageVersionId: pl.packageVersionId, itemId: l.itemId, itemVersionId: l.itemVersionId, name: l.name, kind: l.kind, units: Number(l.quantity), taxableValue: l.taxableValue, lineIndex: i });
+          }
+        });
+        if (grants.length) {
+          await grantPackagesInTx(tx, { invoiceId: inv.id, leadId: p.leadId, entityId: p.entityId, branchId: p.branchId, issuedAt, lines: grants, actorId: input.actor.id ?? null });
         }
         await tx.billingPreview.update({ where: { id: p.id }, data: { status: "issued" } });
         return { invoiceId: inv.id, number, created: true };

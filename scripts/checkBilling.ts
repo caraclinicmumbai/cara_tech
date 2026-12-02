@@ -966,12 +966,310 @@ async function invoiceChecks() {
   }
 }
 
+// ── Part 5: packages and the session ledger (Phase 4) ────────────────────────
+
+async function packageChecks() {
+  console.log("Packages & sessions (database)");
+  const { prisma } = await import("../lib/prisma");
+  const ent = await import("../lib/billing/entities");
+  const items = await import("../lib/billing/items");
+  const pay = await import("../lib/billing/payments");
+  const bills = await import("../lib/billing/bills");
+  const master = await import("../lib/billing/packageMaster");
+  const pk = await import("../lib/billing/packages");
+  const TAG = "ZZCHK-PKG";
+  let n = 0;
+  const key = () => `${TAG}-${Date.now()}-${n++}`;
+  const CH = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const gstin = (state: string, pan: string) => {
+    for (const c of CH) if (!ent.gstinProblem(`${state}${pan}1Z${c}`)) return `${state}${pan}1Z${c}`;
+    throw new Error("no check char");
+  };
+
+  async function cleanup() {
+    const leads = (await prisma.lead.findMany({ where: { name: { startsWith: TAG } }, select: { id: true } })).map((l) => l.id);
+    const pkgs = await prisma.patientPackage.findMany({ where: { leadId: { in: leads } }, select: { id: true } });
+    const pitems = await prisma.patientPackageItem.findMany({ where: { packageId: { in: pkgs.map((x) => x.id) } }, select: { id: true } });
+    await prisma.packageUnitEvent.deleteMany({ where: { itemId: { in: pitems.map((x) => x.id) } } });
+    await prisma.patientPackageItem.deleteMany({ where: { id: { in: pitems.map((x) => x.id) } } });
+    await prisma.patientPackageChange.deleteMany({ where: { packageId: { in: pkgs.map((x) => x.id) } } });
+    await prisma.patientPackage.deleteMany({ where: { id: { in: pkgs.map((x) => x.id) } } });
+    const invoices = await prisma.billingInvoice.findMany({ where: { leadId: { in: leads } }, select: { id: true } });
+    await prisma.invoiceFunding.deleteMany({ where: { invoiceId: { in: invoices.map((i) => i.id) } } });
+    await prisma.billingInvoiceLine.deleteMany({ where: { invoiceId: { in: invoices.map((i) => i.id) } } });
+    await prisma.billingInvoice.deleteMany({ where: { id: { in: invoices.map((i) => i.id) } } });
+    await prisma.billingPreview.deleteMany({ where: { leadId: { in: leads } } });
+    const sources = await prisma.paymentSource.findMany({ where: { leadId: { in: leads } }, select: { id: true } });
+    await prisma.fundingPortion.deleteMany({ where: { sourceId: { in: sources.map((x) => x.id) } } });
+    await prisma.paymentSource.deleteMany({ where: { leadId: { in: leads } } });
+    await prisma.appointment.deleteMany({ where: { leadId: { in: leads } } });
+    await prisma.lead.deleteMany({ where: { id: { in: leads } } });
+    await prisma.appointmentType.deleteMany({ where: { name: { startsWith: TAG } } });
+    const bp = await prisma.billingPackage.findMany({ where: { code: { startsWith: "ZZPKG-" } }, select: { id: true } });
+    const bpv = await prisma.billingPackageVersion.findMany({ where: { packageId: { in: bp.map((x) => x.id) } }, select: { id: true } });
+    await prisma.billingPackageComponent.deleteMany({ where: { versionId: { in: bpv.map((x) => x.id) } } });
+    await prisma.billingPackageVersion.deleteMany({ where: { id: { in: bpv.map((x) => x.id) } } });
+    await prisma.billingPackage.deleteMany({ where: { id: { in: bp.map((x) => x.id) } } });
+    const its = (await prisma.billingItem.findMany({ where: { code: { startsWith: "ZZPKI-" } }, select: { id: true } })).map((i) => i.id);
+    await prisma.billingItemVersion.deleteMany({ where: { itemId: { in: its } } });
+    await prisma.billingItem.deleteMany({ where: { id: { in: its } } });
+    await prisma.branch.deleteMany({ where: { code: { startsWith: "ZZPK" } } });
+    const ents = await prisma.billingEntity.findMany({ where: { code: { startsWith: "ZZPK" } }, select: { id: true } });
+    await prisma.invoiceSeries.deleteMany({ where: { entityId: { in: ents.map((e) => e.id) } } });
+    await prisma.billingEntity.deleteMany({ where: { id: { in: ents.map((e) => e.id) } } });
+    await prisma.user.deleteMany({ where: { email: { startsWith: "zzchk-pkg" } } });
+  }
+  await cleanup();
+
+  try {
+    const actor = { id: null, email: "check:billing" };
+    const mkUser = async (k: string, role: string) => {
+      const u = await prisma.user.create({ data: { email: `zzchk-pkg-${k}@x`, name: k, role, passwordHash: "x" } });
+      return { id: u.id, email: u.email };
+    };
+    const desk = await mkUser("desk", "front_desk");
+    const doc = await mkUser("doctor", "doctor");
+    const mgr = await mkUser("mgr", "branch_manager");
+
+    const eMh = await ent.createEntity({ code: "ZZPK-MH", legalName: "Pkg MH", gstin: gstin("27", "ZZZZX1234Z"), invoicePrefix: "ZZP" }, actor);
+    const eKa = await ent.createEntity({ code: "ZZPK-KA", legalName: "Pkg KA", gstin: gstin("29", "ZZZZX1234Z"), invoicePrefix: "ZZQ" }, actor);
+    const b1 = await prisma.branch.create({ data: { code: "ZZPK1", name: "ZZ Pkg Mumbai 1", billingEntityId: eMh } });
+    const b2 = await prisma.branch.create({ data: { code: "ZZPK2", name: "ZZ Pkg Mumbai 2", billingEntityId: eMh } });
+    const bKa = await prisma.branch.create({ data: { code: "ZZPK3", name: "ZZ Pkg Bengaluru", billingEntityId: eKa } });
+    const type = await prisma.appointmentType.create({ data: { name: `${TAG} PRP`, durationMin: 30 } });
+
+    const mkItem = async (code: string, kind: string, f: Record<string, unknown>) => {
+      const { itemId, versionId } = await items.createItem({ code, kind, fields: { name: code, category: "Check", unit: kind === "service" ? "session" : "unit", ...f } as never, actor });
+      await items.publishVersion({ versionId, reason: "check", actor });
+      return itemId;
+    };
+    const prp = await mkItem("ZZPKI-PRP", "service", { hsnSac: "999722", gstRate: "5", priceMode: "exclusive", price: "12000" });
+    const kit = await mkItem("ZZPKI-KIT", "product", { hsnSac: "33051090", gstRate: "18", priceMode: "exclusive", price: "500", stockTracked: true });
+
+    let pkgId = "";
+    await check("PKG01: a package needs validity, terms and billable components; only a product may be free", async () => {
+      const r = await master.createPackage({ code: "ZZPKG-PRP4", fields: { name: "PRP x4 + care kit", components: [{ itemId: prp, units: 4, allocatedUnitBase: "0" }, { itemId: kit, units: 1, allocatedUnitBase: "0" }] }, actor });
+      pkgId = r.packageId;
+      const v = await prisma.billingPackageVersion.findFirstOrThrow({ where: { packageId: pkgId } });
+      await assert.rejects(master.publishPackage(v.id, "x", actor), /Validity|Cancellation|only a product/);
+      await master.updatePackageDraft(v.id, { name: "PRP x4 + care kit", validityDays: 180, cancellationTerms: "Unused sessions reviewed by Accounts", components: [{ itemId: prp, units: 4, allocatedUnitBase: "10000" }, { itemId: kit, units: 1, allocatedUnitBase: "0" }] }, actor);
+      await master.publishPackage(v.id, "launch", actor);
+      const res = await master.resolvePackage(pkgId, { branchId: b1.id, at: new Date() });
+      assert.ok(res.ok);
+      if (res.ok) assert.equal(res.total, "40000.00");
+    });
+
+    const L = await prisma.lead.create({ data: { name: `${TAG} Patient`, phone: "+910000000301" } });
+    const appt = async (status = "booked", branchId = b1.id, days = 1) =>
+      prisma.appointment.create({ data: { leadId: L.id, branchId, typeId: type.id, startAt: new Date(Date.now() + days * 86_400_000), endAt: new Date(Date.now() + days * 86_400_000 + 1_800_000), status } });
+    let itemPrp = "";
+    let itemKit = "";
+
+    await check("PKG03/INV04 E02: sell the package — component lines at their own rates; the paid invoice grants it once", async () => {
+      const b = await bills.createBill({ leadId: L.id, branchId: b1.id, actor: desk });
+      await bills.addPackage({ previewId: b.id, packageId: pkgId, actor: desk });
+      const v = (await bills.loadBill(b.id))!;
+      assert.equal(v.lines.length, 2);
+      assert.equal(v.calc!.grandTotal, "42000.00"); // 40,000 + 5%; the kit is included at nil
+      assert.deepEqual(v.calc!.rateGroups.map((g) => g.rate), ["5", "18"]);
+      assert.deepEqual(v.blockers.filter((x) => /in hand/.test(x)), [], "an included kit is handed over later, not confirmed now");
+      await assert.rejects(bills.updateLine(v.lines[0].id, { quantity: "5" }, desk), /fixed/);
+      // Nothing is granted before the invoice exists.
+      assert.equal(await prisma.patientPackage.count({ where: { leadId: L.id } }), 0);
+      await pay.recordPayment({ idempotencyKey: key(), leadId: L.id, branchId: b1.id, mode: "card_pos", purpose: "direct", amount: "42000", payerName: "P", reference: key(), posResult: "successful", actor });
+      const portion = await prisma.fundingPortion.findFirstOrThrow({ where: { source: { leadId: L.id }, purpose: "direct" } });
+      await bills.setFunding(b.id, [{ kind: "direct", portionId: portion.id, amount: "42000" }]);
+      const v2 = (await bills.loadBill(b.id))!;
+      const r1 = await bills.issueInvoice({ previewId: b.id, expectedHash: v2.calc!.hash, operationKey: key(), actor: desk });
+      await bills.issueInvoice({ previewId: b.id, expectedHash: v2.calc!.hash, operationKey: key(), actor: desk });
+      const pkgs = await prisma.patientPackage.findMany({ where: { leadId: L.id }, include: { items: true } });
+      assert.equal(pkgs.length, 1);
+      assert.equal(pkgs[0].invoiceId, r1.invoiceId);
+      itemPrp = pkgs[0].items.find((i) => i.itemId === prp)!.id;
+      itemKit = pkgs[0].items.find((i) => i.itemId === kit)!.id;
+      const bal = (await pk.unitBalances([itemPrp])).get(itemPrp)!;
+      assert.equal(bal.granted, 4);
+      assert.equal(bal.available, 4);
+      assert.equal(bal.deferred, "40000.00");
+    });
+
+    await check("BIL04/PKG09 T20: billing PRP again shows it's already in their package", async () => {
+      const b = await bills.createBill({ leadId: L.id, branchId: b1.id, actor: desk });
+      await bills.addLine({ previewId: b.id, itemId: prp, quantity: "1", actor: desk });
+      const v = (await bills.loadBill(b.id))!;
+      assert.ok(v.notes.some((x) => /4 unused/.test(x)));
+      await bills.abandonBill(b.id, desk);
+    });
+
+    const A = await appt();
+    const B = await appt();
+    const C = await appt();
+    await check("PKG06: a booking holds one session; holding again is a no-op", async () => {
+      assert.equal((await pk.reserveUnit({ itemId: itemPrp, appointmentId: A.id, actor: desk })).created, true);
+      assert.equal((await pk.reserveUnit({ itemId: itemPrp, appointmentId: A.id, actor: desk })).created, false);
+      await pk.reserveUnit({ itemId: itemPrp, appointmentId: B.id, actor: desk });
+      await pk.reserveUnit({ itemId: itemPrp, appointmentId: C.id, actor: desk });
+      const b = (await pk.unitBalances([itemPrp])).get(itemPrp)!;
+      assert.equal(b.reserved, 3);
+      assert.equal(b.available, 1);
+    });
+
+    await check("T17 K03: two bookings race for the last session — one wins", async () => {
+      const D1 = await appt();
+      const D2 = await appt("booked", b2.id);
+      const res = await Promise.allSettled([D1, D2].map((a) => pk.reserveUnit({ itemId: itemPrp, appointmentId: a.id, actor: desk })));
+      assert.equal(res.filter((r) => r.status === "fulfilled").length, 1);
+      assert.match(String((res.find((r) => r.status === "rejected") as PromiseRejectedResult).reason), /No .* sessions left/);
+      assert.equal((await pk.unitBalances([itemPrp])).get(itemPrp)!.available, 0);
+    });
+
+    await check("PKG06: rescheduling moves the hold — Monday→Thursday is still ONE session", async () => {
+      await prisma.appointment.update({ where: { id: B.id }, data: { status: "rescheduled" } });
+      const B2 = await appt("booked", b1.id, 4);
+      await pk.moveReservations(B.id, B2.id, desk);
+      const b = (await pk.unitBalances([itemPrp])).get(itemPrp)!;
+      assert.ok(b.reservedFor.includes(B2.id) && !b.reservedFor.includes(B.id));
+      assert.equal(b.reserved, 4);
+      assert.equal(b.available, 0);
+    });
+
+    await check("T19 PKG08: a no-show gives the session back without using it; a dead booking never holds", async () => {
+      await prisma.appointment.update({ where: { id: C.id }, data: { status: "no_show" } });
+      await pk.releaseForAppointment(C.id, "no_show", desk);
+      let b = (await pk.unitBalances([itemPrp])).get(itemPrp)!;
+      assert.equal(b.available, 1);
+      assert.equal(b.consumed, 0);
+      await assert.rejects(pk.recordDelivery({ itemId: itemPrp, appointmentId: C.id, attested: true, actor: doc }), /missed visit/);
+      // Fail-safe: a booking cancelled WITHOUT the hook running stops holding at once.
+      const D = (await pk.unitBalances([itemPrp])).get(itemPrp)!.reservedFor.find((x) => x !== A.id && x !== B.id && x !== C.id)!;
+      await prisma.appointment.update({ where: { id: D }, data: { status: "cancelled" } });
+      b = (await pk.unitBalances([itemPrp])).get(itemPrp)!;
+      assert.ok(!b.reservedFor.includes(D), "a cancelled booking holds nothing");
+      assert.equal(b.available, 2);
+    });
+
+    await check("T18 PKG07: a signed completion uses one session once; unsigned or unattested never", async () => {
+      await assert.rejects(pk.recordDelivery({ itemId: itemPrp, appointmentId: A.id, attested: false, actor: doc }), /Confirm you performed/);
+      await prisma.appointment.update({ where: { id: A.id }, data: { status: "completed" } });
+      const before = (await pk.unitBalances([itemPrp])).get(itemPrp)!;
+      const [r1, r2] = await Promise.all([1, 2].map(() => pk.recordDelivery({ itemId: itemPrp, appointmentId: A.id, attested: true, actor: doc })));
+      assert.equal(r1.eventId, r2.eventId);
+      const after = (await pk.unitBalances([itemPrp])).get(itemPrp)!;
+      assert.equal(after.consumed, 1);
+      assert.equal(after.available, before.available, "used from its own reservation");
+      // K01: one of four delivered → ₹10,000 recognised, ₹30,000 still deferred.
+      assert.equal(after.delivered, "10000.00");
+      assert.equal(after.deferred, "30000.00");
+    });
+
+    await check("PKG07: a signed correction reverses one delivery, once", async () => {
+      const ev = await prisma.packageUnitEvent.findFirstOrThrow({ where: { itemId: itemPrp, kind: "consume" } });
+      await pk.reverseDelivery({ eventId: ev.id, reason: "signed on the wrong patient", actor: doc });
+      await assert.rejects(pk.reverseDelivery({ eventId: ev.id, reason: "again", actor: doc }), /already reversed/);
+      const b = (await pk.unitBalances([itemPrp])).get(itemPrp)!;
+      assert.equal(b.consumed, 0);
+      assert.equal(b.delivered, "0.00");
+    });
+
+    await check("T22 PKG11: another branch under the same GSTIN can deliver; PKG12 a different GSTIN can't", async () => {
+      const r = await pk.recordDelivery({ itemId: itemPrp, branchId: b2.id, operationKey: key(), attested: true, actor: doc });
+      assert.equal(r.created, true);
+      await assert.rejects(pk.recordDelivery({ itemId: itemPrp, branchId: bKa.id, operationKey: key(), attested: true, actor: doc }), /Transfer approval required/);
+      const K = await appt("booked", bKa.id);
+      await assert.rejects(pk.reserveUnit({ itemId: itemPrp, appointmentId: K.id, actor: desk }), /Transfer approval required/);
+      const none = await prisma.branch.create({ data: { code: "ZZPK4", name: "ZZ Pkg No GSTIN" } });
+      await assert.rejects(pk.recordDelivery({ itemId: itemPrp, branchId: none.id, operationKey: key(), attested: true, actor: doc }), /no billing entity/);
+    });
+
+    await check("BIL11: the included kit is handed over once, recognising nil value", async () => {
+      const op = key();
+      const r1 = await pk.recordDelivery({ itemId: itemKit, branchId: b1.id, operationKey: op, attested: true, actor: desk });
+      const r2 = await pk.recordDelivery({ itemId: itemKit, branchId: b1.id, operationKey: op, attested: true, actor: desk });
+      assert.equal(r1.eventId, r2.eventId);
+      const b = (await pk.unitBalances([itemKit])).get(itemKit)!;
+      assert.equal(b.consumed, 1);
+      assert.equal(b.delivered, "0.00");
+    });
+
+    await check("T21 PKG10: an extension needs someone else's approval and keeps the original date", async () => {
+      const pkg = await prisma.patientPackage.findFirstOrThrow({ where: { leadId: L.id } });
+      const orig = pkg.validUntil!.toISOString().slice(0, 10);
+      const later = new Date(pkg.validUntil!.getTime() + 30 * 86_400_000).toISOString().slice(0, 10);
+      await pk.requestChange({ packageId: pkg.id, kind: "extend", newValidUntil: later, reason: "medical break", actor: desk });
+      const ch = await prisma.patientPackageChange.findFirstOrThrow({ where: { packageId: pkg.id, kind: "extend" } });
+      await assert.rejects(pk.decideChange({ changeId: ch.id, approve: true, note: "ok", actor: desk }), /someone else/);
+      await pk.decideChange({ changeId: ch.id, approve: true, note: "doctor advised", actor: mgr });
+      const p2 = await prisma.patientPackage.findUniqueOrThrow({ where: { id: pkg.id } });
+      assert.equal(p2.validUntil!.toISOString().slice(0, 10), later);
+      assert.equal(p2.originalValidUntil!.toISOString().slice(0, 10), orig);
+    });
+
+    await check("PKG10: an expired package can't be booked", async () => {
+      const pkg = await prisma.patientPackage.findFirstOrThrow({ where: { leadId: L.id } });
+      const keep = pkg.validUntil;
+      await prisma.patientPackage.update({ where: { id: pkg.id }, data: { validUntil: new Date(Date.now() - 2 * 86_400_000) } });
+      const E = await appt();
+      await assert.rejects(pk.reserveUnit({ itemId: itemPrp, appointmentId: E.id, actor: desk }), /valid until/);
+      await prisma.patientPackage.update({ where: { id: pkg.id }, data: { validUntil: keep } });
+    });
+
+    await check("T24 PKG15 K02: stopping freezes, then retires unused sessions once — delivered ones and the money untouched", async () => {
+      const pkg = await prisma.patientPackage.findFirstOrThrow({ where: { leadId: L.id } });
+      const paymentsBefore = await prisma.paymentSource.count({ where: { leadId: L.id } });
+      const before = (await pk.unitBalances([itemPrp])).get(itemPrp)!;
+      await pk.requestChange({ packageId: pkg.id, kind: "stop", reason: "patient moving abroad", actor: desk });
+      const F = await appt();
+      await assert.rejects(pk.reserveUnit({ itemId: itemPrp, appointmentId: F.id, actor: desk }), /stop request/);
+      const ch = await prisma.patientPackageChange.findFirstOrThrow({ where: { packageId: pkg.id, kind: "stop" } });
+      await pk.decideChange({ changeId: ch.id, approve: true, note: "approved per terms", actor: mgr });
+      await assert.rejects(pk.decideChange({ changeId: ch.id, approve: true, note: "again", actor: mgr }), /already approved/);
+      const after = (await pk.unitBalances([itemPrp])).get(itemPrp)!;
+      assert.equal(after.consumed, before.consumed, "delivered sessions preserved");
+      assert.equal(after.available, 0);
+      assert.equal(after.reserved, 0);
+      assert.equal(after.retired, before.available + before.reserved);
+      assert.equal(after.granted, after.consumed + after.retired + after.reserved + after.available);
+      assert.equal(await prisma.paymentSource.count({ where: { leadId: L.id } }), paymentsBefore, "no refund or credit created");
+      assert.equal((await prisma.patientPackage.findUniqueOrThrow({ where: { id: pkg.id } })).status, "stopped");
+    });
+
+    await check("PKG14: per-unit value rounds so the units add up exactly to the package value", async () => {
+      const p3 = await master.createPackage({ code: "ZZPKG-THREE", fields: { name: "Three", validityDays: 90, cancellationTerms: "t", components: [{ itemId: prp, units: 3, allocatedUnitBase: "3333.33" }] }, actor });
+      const v3 = await prisma.billingPackageVersion.findFirstOrThrow({ where: { packageId: p3.packageId } });
+      await master.publishPackage(v3.id, "check", actor);
+      const L2 = await prisma.lead.create({ data: { name: `${TAG} Three`, phone: "+910000000302" } });
+      const b = await bills.createBill({ leadId: L2.id, branchId: b1.id, actor: desk });
+      await bills.addPackage({ previewId: b.id, packageId: p3.packageId, actor: desk });
+      // 10% off 9,999.99 → 8,999.99 taxable, which doesn't split evenly in three.
+      await bills.setBillDiscount(b.id, "percent", "10");
+      const v = (await bills.loadBill(b.id))!;
+      await pay.recordPayment({ idempotencyKey: key(), leadId: L2.id, branchId: b1.id, mode: "card_pos", purpose: "direct", amount: v.calc!.grandTotal, payerName: "P", reference: key(), posResult: "successful", actor });
+      const portion = await prisma.fundingPortion.findFirstOrThrow({ where: { source: { leadId: L2.id }, purpose: "direct" } });
+      await bills.setFunding(b.id, [{ kind: "direct", portionId: portion.id, amount: v.calc!.grandTotal }]);
+      const v2 = (await bills.loadBill(b.id))!;
+      await bills.issueInvoice({ previewId: b.id, expectedHash: v2.calc!.hash, operationKey: key(), actor: desk });
+      const it = await prisma.patientPackageItem.findFirstOrThrow({ where: { package: { leadId: L2.id } } });
+      for (let i = 0; i < 3; i++) await pk.recordDelivery({ itemId: it.id, branchId: b1.id, operationKey: key(), attested: true, actor: doc });
+      const vals = (await prisma.packageUnitEvent.findMany({ where: { itemId: it.id, kind: "consume" }, orderBy: { createdAt: "asc" } })).map((e) => e.value!.toFixed(2));
+      assert.equal(it.totalValue.toFixed(2), "8999.99");
+      assert.deepEqual(vals, ["3000.00", "2999.99", "3000.00"]);
+      const b3 = (await pk.unitBalances([it.id])).get(it.id)!;
+      assert.equal(b3.delivered, it.totalValue.toFixed(2));
+      assert.equal(b3.deferred, "0.00");
+      await assert.rejects(pk.recordDelivery({ itemId: it.id, branchId: b1.id, operationKey: key(), attested: true, actor: doc }), /Only 0/);
+    });
+  } finally {
+    await cleanup();
+  }
+}
+
 (async () => {
   await engineChecks();
   if (process.env.CHECK_DB !== "0") {
     await dbChecks();
     await paymentChecks();
     await invoiceChecks();
+    await packageChecks();
   }
   console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);
   process.exit(process.exitCode ?? 0);

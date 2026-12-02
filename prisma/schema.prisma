@@ -186,6 +186,7 @@ model Lead {
   deliveryOrders      EmiDeliveryOrder[]
   billingPreviews     BillingPreview[]
   billingInvoices     BillingInvoice[]
+  patientPackages     PatientPackage[]
 
   @@index([status])
   @@index([phone])
@@ -2800,6 +2801,13 @@ model BillingPreviewLine {
   /// For a stock-tracked product: the desk confirms it's in hand to supply (BIL04/BIL11),
   /// until the inventory module counts stock.
   stockConfirmed   Boolean        @default(false)
+  /// Set on the lines of a package (PKG01): which package version, and which sale of it
+  /// (one group per package added — two of the same package are two groups). Package
+  /// lines are priced at the component's allocated base, always tax-exclusive.
+  packageVersionId String?
+  packageGroup     String?
+  /// Overrides the item's price mode — "exclusive" for package components. Null = item's.
+  priceMode        String?
 
   @@index([previewId])
 }
@@ -2897,6 +2905,8 @@ model BillingInvoiceLine {
   sgst           Decimal        @db.Decimal(14, 2)
   igst           Decimal        @db.Decimal(14, 2)
   gross          Decimal        @db.Decimal(14, 2)
+  packageVersionId String?
+  packageGroup     String?
 
   @@index([invoiceId])
 }
@@ -2918,4 +2928,164 @@ model InvoiceFunding {
 
   @@index([invoiceId])
   @@index([portionId])
+}
+
+/// A sellable package (§3.4 PKG01) — the identity; its contents live on versions.
+model BillingPackage {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  versions BillingPackageVersion[]
+}
+
+/// One version of a package's terms (§3.4 PKG01): which services and products, how many
+/// units of each, and each component's allocated selling base. Each component is taxed
+/// at its OWN item's rate (INV04) — there is no package-level rate. Immutable once
+/// published; a patient's purchased package keeps the version they bought (PKG02).
+model BillingPackageVersion {
+  id                String         @id @default(cuid())
+  packageId         String
+  package           BillingPackage @relation(fields: [packageId], references: [id], onDelete: Restrict)
+  version           Int
+  /// draft | published | discarded
+  status            String         @default("draft")
+  name              String
+  description       String?
+  /// Days the package can be used, counted from the invoice date (PKG10).
+  validityDays      Int?
+  cancellationTerms String?
+  /// Branches it may be sold at. Empty = every branch.
+  branchIds         String[]       @default([])
+  effectiveFrom     DateTime
+  effectiveTo       DateTime?
+  reason            String?
+  createdById       String?
+  createdAt         DateTime       @default(now())
+  publishedById     String?
+  publishedAt       DateTime?
+
+  components BillingPackageComponent[]
+
+  @@unique([packageId, version])
+  @@index([status, effectiveFrom])
+}
+
+model BillingPackageComponent {
+  id                String                @id @default(cuid())
+  versionId         String
+  version           BillingPackageVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  itemId            String
+  /// Sessions / surgeries / product units this package grants.
+  units             Int
+  /// The tax-exclusive selling base allocated to ONE unit of this component. Zero is a
+  /// complimentary (included) component — a care kit, say — never charged again.
+  allocatedUnitBase Decimal               @db.Decimal(14, 2)
+  sortOrder         Int                   @default(0)
+
+  @@index([versionId])
+}
+
+/// A package a patient bought (§3.4 PKG02, PKG03) — created ONLY inside the transaction
+/// that issues its fully paid invoice, so an unpaid or unissued bill grants nothing.
+/// Unique per (invoice, package group): replaying the issue can't grant twice.
+model PatientPackage {
+  id                 String         @id @default(cuid())
+  leadId             String
+  lead               Lead           @relation(fields: [leadId], references: [id], onDelete: Restrict)
+  invoiceId          String
+  packageGroup       String
+  packageVersionId   String
+  name               String
+  /// The money scope: sessions are used only under this entity's GSTIN (PKG11, PKG12).
+  entityId           String
+  sellingBranchId    String
+  /// active | stop_requested | stopped
+  status             String         @default("active")
+  validFrom          DateTime       @db.Date
+  validUntil         DateTime?      @db.Date
+  originalValidUntil DateTime?      @db.Date
+  cancellationTerms  String?
+  createdAt          DateTime       @default(now())
+
+  items   PatientPackageItem[]
+  changes PatientPackageChange[]
+
+  @@unique([invoiceId, packageGroup])
+  @@index([leadId])
+}
+
+/// One benefit inside a patient's package — "4 PRP sessions", "1 care kit". Its balance is
+/// never stored: it's derived from the unit events (PKG05).
+model PatientPackageItem {
+  id            String         @id @default(cuid())
+  packageId     String
+  package       PatientPackage @relation(fields: [packageId], references: [id], onDelete: Restrict)
+  itemId        String
+  itemVersionId String
+  name          String
+  kind          String
+  unit          String
+  unitsGranted  Int
+  /// Net (post-discount, pre-GST) value of all units, from the invoice line — what
+  /// delivery recognises, a unit at a time (PKG14).
+  totalValue    Decimal        @db.Decimal(14, 2)
+
+  events PackageUnitEvent[]
+
+  @@index([packageId])
+  @@index([itemId])
+}
+
+/// The session ledger (§3.4 PKG05–PKG08, PKG14, PKG15). Append-only:
+///   grant    — units bought (at invoice issue)
+///   reserve  — held for one appointment;  release — given back (cancel, no-show, move)
+///   consume  — delivered, from a SIGNED clinical event (or a product handed over)
+///   reverse  — a signed correction of one consume
+///   retire   — unused units ended by an approved stoppage
+/// A reservation counts only while its appointment is live, so a failed hook can never
+/// leave a unit double-held. `sourceKey` deduplicates: the same sign-off twice is one use.
+model PackageUnitEvent {
+  id            String             @id @default(cuid())
+  itemId        String
+  item          PatientPackageItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  kind          String
+  units         Int
+  appointmentId String?
+  encounterId   String?
+  /// Where it happened — the treating branch for a consume.
+  branchId      String?
+  /// Delivered value recognised by this event (consume +, reverse −). PKG14.
+  value         Decimal?           @db.Decimal(14, 2)
+  signedById    String?
+  reversesId    String?            @unique
+  reason        String?
+  sourceKey     String?            @unique
+  createdById   String?
+  createdAt     DateTime           @default(now())
+
+  @@index([itemId])
+  @@index([appointmentId])
+}
+
+/// A requested / decided change to a patient's package (§3.4 PKG10, PKG15): validity
+/// extensions and stoppage, each with a reason and an approver who isn't the requester.
+model PatientPackageChange {
+  id            String         @id @default(cuid())
+  packageId     String
+  package       PatientPackage @relation(fields: [packageId], references: [id], onDelete: Restrict)
+  /// extend | stop
+  kind          String
+  /// requested | approved | rejected
+  status        String         @default("requested")
+  newValidUntil DateTime?      @db.Date
+  reason        String
+  requestedById String?
+  requestedAt   DateTime       @default(now())
+  decidedById   String?
+  decidedAt     DateTime?
+  decisionNote  String?
+
+  @@index([packageId, status])
 }

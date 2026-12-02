@@ -8,6 +8,7 @@ import { patientMoney, MODE_LABELS, BASIS_LABELS, type PaymentLine } from "@/lib
 import { RecordPaymentForm } from "@/components/billing/RecordPaymentForm";
 import { VerifyTransfer, VerifyDo } from "@/components/billing/PaymentReview";
 import { StartBill } from "@/components/billing/StartBill";
+import { packagesForLead } from "@/lib/billing/packages";
 
 export const dynamic = "force-dynamic";
 
@@ -74,6 +75,7 @@ export default async function PatientMoneyPage({ params }: { params: Promise<{ l
     prisma.emiPartner.findMany({ where: { active: true }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
     user.id ? prisma.user.findUnique({ where: { id: user.id }, select: { branchId: true } }) : null,
   ]);
+  const pkgs = await packagesForLead(leadId);
   const [quotes, drafts, invoices] = await Promise.all([
     prisma.quote.findMany({
       where: { leadId, status: { notIn: ["rejected", "withdrawn", "expired", "replaced", "converted", "completed"] } },
@@ -169,6 +171,23 @@ export default async function PatientMoneyPage({ params }: { params: Promise<{ l
         ))}
         {!canBill && drafts.length === 0 && invoices.length === 0 && <p className="cara-note">No bills yet.</p>}
       </div>
+
+      {pkgs.length > 0 && (
+        <div className="cara-card space-y-2 p-5">
+          <div className="cara-sec-hd">Packages</div>
+          {pkgs.map((p) => (
+            <div key={p.id} className="text-sm">
+              <Link href={`/billing/patient-packages/${p.id}`} className="underline">
+                {p.name}
+              </Link>{" "}
+              <span className="cara-note">
+                · {p.status === "active" ? (p.expired ? "expired" : `valid until ${p.validUntil ?? "—"}`) : p.status.replace("_", " ")} ·{" "}
+                {p.items.map((i) => `${i.name}: ${i.available} left, ${i.reserved} booked, ${i.consumed} used`).join(" · ")}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {(money.pending.length > 0 || pendingDos.length > 0) && (
         <div className="cara-card space-y-3 p-5">

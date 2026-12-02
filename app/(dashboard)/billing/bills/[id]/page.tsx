@@ -5,7 +5,8 @@ import { can } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { loadBill } from "@/lib/billing/bills";
 import { resolveItems } from "@/lib/billing/items";
-import { BillEditor, type ItemOption } from "@/components/billing/BillEditor";
+import { BillEditor, type ItemOption, type PackageOption } from "@/components/billing/BillEditor";
+import { packagesOnSale } from "@/lib/billing/packageMaster";
 
 export const dynamic = "force-dynamic";
 
@@ -29,7 +30,9 @@ export default async function BillPage({
 
   // What can be added: items on sale at THIS branch right now, at this branch's price.
   let options: ItemOption[] = [];
+  let packages: PackageOption[] = [];
   if (bill.status === "draft") {
+    packages = await packagesOnSale(bill.branchId);
     const now = new Date();
     const inForce = await prisma.billingItemVersion.findMany({
       where: { status: "published", effectiveFrom: { lte: now }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }] },
@@ -69,6 +72,7 @@ export default async function BillPage({
       <BillEditor
         bill={bill}
         options={options}
+        packages={packages}
         canEdit={can(user.role, "billing.bill")}
         canIssue={can(user.role, "billing.invoice.issue")}
         canApprove={can(user.role, "billing.discount.approve")}
