@@ -16,6 +16,9 @@ export const ROLES = [
   "doctor",
   "ot_team",
   "post_sales_consultant",
+  // Accounts (§3.4): verifies bank transfers and EMI Delivery Orders, and later matches
+  // settlements and reviews refunds. Works in /billing — no sales lead list, no calls.
+  "accounts",
   "crm_admin",
 ] as const;
 
@@ -30,6 +33,7 @@ export const ROLE_LABELS: Record<Role, string> = {
   doctor: "Doctor / Surgeon",
   ot_team: "OT Team",
   post_sales_consultant: "Post-Sales Consultant",
+  accounts: "Accounts",
   crm_admin: "CRM Admin",
 };
 
@@ -147,6 +151,73 @@ export const CAPABILITIES = [
   // Branches (§branches): create / edit clinic branches. Admin-only by default (grant it
   // to a CEO/owner login via the Hierarchy screen if needed).
   "branches.manage",
+  // Billing (§3.4, docs/billing-plan.md). `master` = maintain the service/product master:
+  // codes, HSN/SAC, GST rates, price modes, prices, branch prices; upload and publish
+  // versions. "Authorized Admin" in the PRD — granted to no role here, so it reaches only
+  // crm_admin's wildcard until someone is given it in Hierarchy. CRM admin alone never
+  // implies the money capabilities that later phases add (ENO03).
+  "billing.master",
+  // `prepaid.view` = see a patient's payments, daily prepaid records and the payments
+  // desk. `payment.record` = take money at the desk: cash and a Successful POS are
+  // confirmed by the person recording them; UPI / bank transfers are recorded as pending;
+  // attach an EMI Delivery Order. `payment.verify` = Accounts confirms a transfer by
+  // finding it in the bank, or rejects a claim. `emi.verify` = check a lender's DO and
+  // accept its financed amount — separate, because the PRD lets a cashier verify DOs
+  // "only if assigned that permission".
+  "billing.prepaid.view",
+  "billing.payment.record",
+  "billing.payment.verify",
+  "billing.emi.verify",
+  // `bill` = prepare a bill: add items, quantities, an authorized final price with a
+  // reason, discounts within the limit, choose what pays for it (the PRD's "billing
+  // previews" — Sales and the desk). `invoice.issue` = issue the paid invoice (the
+  // cashier). `discount.approve` = approve a bill whose discount goes past the limit —
+  // never one you prepared yourself.
+  "billing.bill",
+  "billing.invoice.issue",
+  "billing.discount.approve",
+  // Packages (§3.4 PKG). `package.view` = see a patient's packages and sessions — given to
+  // the clinical roles too, without any payment visibility. `package.manage` = book a
+  // session for an appointment, release it, hand over an included product, request an
+  // extension or a stop. `package.signoff` = record a treatment as performed (the only way
+  // a session is used — PKG07). `package.approve` = decide extensions and stops; never
+  // your own request.
+  "billing.package.view",
+  "billing.package.manage",
+  "billing.package.signoff",
+  "billing.package.approve",
+  // Corrections & refunds (§3.4 INV11, PAY10–PAY12). Cancelling an issued invoice is a
+  // request and an INDEPENDENT approval (never your own); the replacement is then issued
+  // with `invoice.issue`. A refund only ever comes from unused money: request, approve
+  // (never your own), execute. `exception.resolve` = Accounts records how a residual or a
+  // spent reversal was settled — it moves no money. Bank reversals need `payment.verify`.
+  "billing.invoice.cancel.request",
+  "billing.invoice.cancel.approve",
+  "billing.refund.request",
+  "billing.refund.approve",
+  "billing.refund.execute",
+  "billing.exception.resolve",
+  // Reconciliation, cash and reporting (§3.4 PAY13–PAY16, G07, ENO10). `reconcile` =
+  // match bank deposits to card/EMI payments and record unidentified money. `cash` = run a
+  // branch cash drawer (open, record drops/deposits, close with the count). `cash.review`
+  // = review a closed drawer and its variance — never one you closed. `period` = close an
+  // accounting period (forward only). `reports` = the billing money reports and export.
+  "billing.reconcile",
+  "billing.cash",
+  "billing.cash.review",
+  "billing.period",
+  "billing.reports",
+  // Launch & hardening (§3.4 PKG12, ENO08, INV12). `transfer.request` = ask to move a
+  // patient's prepaid money or package sessions to another GSTIN. `transfer.approve` = one
+  // side's sign-off (never your own request; the two sides are different people).
+  // `transfer.execute` = carry out a fully approved transfer. `merge.review` = attest two
+  // patient records holding money are the same person and move the money. `invoice.send`
+  // = send an issued invoice to the patient on WhatsApp.
+  "billing.transfer.request",
+  "billing.transfer.approve",
+  "billing.transfer.execute",
+  "billing.merge.review",
+  "billing.invoice.send",
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -265,6 +336,40 @@ export const CAPABILITY_GROUPS: {
       { key: "settings.manage", label: "System settings" },
     ],
   },
+  {
+    key: "billing",
+    label: "Billing",
+    capabilities: [
+      { key: "billing.master", label: "Maintain price & tax master, entities, EMI partners" },
+      { key: "billing.prepaid.view", label: "View patient payments & prepaid records" },
+      { key: "billing.payment.record", label: "Take payments (cash, POS, UPI/bank, EMI DO)" },
+      { key: "billing.payment.verify", label: "Verify bank/UPI payments (Accounts)" },
+      { key: "billing.emi.verify", label: "Verify EMI Delivery Orders" },
+      { key: "billing.bill", label: "Prepare bills (items, final price, discounts, funding)" },
+      { key: "billing.invoice.issue", label: "Issue paid invoices" },
+      { key: "billing.discount.approve", label: "Approve discounts beyond the limit" },
+      { key: "billing.package.view", label: "View patient packages & sessions" },
+      { key: "billing.package.manage", label: "Book / release sessions, hand over products, request changes" },
+      { key: "billing.package.signoff", label: "Sign off a treatment as performed" },
+      { key: "billing.package.approve", label: "Approve package extensions & stops" },
+      { key: "billing.invoice.cancel.request", label: "Request an invoice cancellation" },
+      { key: "billing.invoice.cancel.approve", label: "Approve an invoice cancellation (not your own)" },
+      { key: "billing.refund.request", label: "Request a refund of unused money" },
+      { key: "billing.refund.approve", label: "Approve a refund (not your own)" },
+      { key: "billing.refund.execute", label: "Pay out / record refund outcomes" },
+      { key: "billing.exception.resolve", label: "Resolve Accounts exceptions" },
+      { key: "billing.reconcile", label: "Match bank deposits (reconciliation)" },
+      { key: "billing.cash", label: "Run a cash drawer (open / close)" },
+      { key: "billing.cash.review", label: "Review cash drawer variances" },
+      { key: "billing.period", label: "Close accounting periods" },
+      { key: "billing.reports", label: "Billing reports & export" },
+      { key: "billing.transfer.request", label: "Request a transfer to another GSTIN" },
+      { key: "billing.transfer.approve", label: "Approve one side of a transfer (not your own)" },
+      { key: "billing.transfer.execute", label: "Carry out an approved transfer" },
+      { key: "billing.merge.review", label: "Review & merge duplicate patients holding money" },
+      { key: "billing.invoice.send", label: "Send invoices to patients on WhatsApp" },
+    ],
+  },
 ];
 
 // Per the owner's access matrix. CRM Admin is a super-user (all capabilities) and
@@ -291,6 +396,18 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "appointments.view",
     "appointments.book",
     "appointments.checkin",
+    // The front desk is the cashier (§3.4): takes cash and card, records transfers for
+    // Accounts to verify, attaches EMI DOs.
+    "billing.prepaid.view",
+    "billing.payment.record",
+    "billing.bill",
+    "billing.invoice.issue",
+    "billing.package.view",
+    "billing.package.manage",
+    "billing.refund.request",
+    "billing.cash",
+    "billing.transfer.request",
+    "billing.invoice.send",
   ],
   telecaller: [
     "leads.view",
@@ -318,6 +435,11 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "appointments.book",
     "appointments.viewAllBranches",
     "appointments.bookAnyBranch",
+    // Counsellors see what the patient has paid — not take it — and may prepare the bill
+    // (final price within their limit); the desk issues it.
+    "billing.prepaid.view",
+    "billing.bill",
+    "billing.package.view",
   ],
   telecalling_head: [
     "leads.view",
@@ -350,6 +472,9 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "appointments.book",
     "appointments.viewAllBranches",
     "appointments.bookAnyBranch",
+    "billing.prepaid.view",
+    "billing.bill",
+    "billing.package.view",
   ],
   branch_manager: [
     "leads.view",
@@ -398,6 +523,22 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "appointments.bookAnyBranch",
     "appointments.viewIntake",
     "appointments.refund",
+    "billing.prepaid.view",
+    "billing.payment.record",
+    "billing.bill",
+    "billing.invoice.issue",
+    "billing.discount.approve",
+    "billing.package.view",
+    "billing.package.manage",
+    "billing.package.approve",
+    "billing.invoice.cancel.request",
+    "billing.refund.request",
+    "billing.cash",
+    "billing.cash.review",
+    "billing.reports",
+    "billing.transfer.request",
+    "billing.transfer.approve",
+    "billing.invoice.send",
   ],
   sales_head: [
     "leads.view",
@@ -441,6 +582,14 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "appointments.bookAnyBranch",
     "appointments.approveLeave",
     "appointments.refund",
+    "billing.prepaid.view",
+    "billing.bill",
+    "billing.discount.approve",
+    "billing.package.view",
+    "billing.package.approve",
+    "billing.refund.approve",
+    "billing.reports",
+    "billing.transfer.approve",
   ],
 
   // ── The post-sales / clinical roles (§post-sales). Note what is ABSENT from all
@@ -455,12 +604,16 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "appointments.checkin",
     "appointments.viewIntake",
     "appointments.verifyIntake",
+    "billing.package.view",
+    "billing.package.signoff",
   ],
   ot_team: [
     "postsales.view",
     // The OT team drives Pre-Op → Surgery Done and records the surgery date.
     "postsales.manage",
     "appointments.view",
+    "billing.package.view",
+    "billing.package.signoff",
   ],
   post_sales_consultant: [
     "postsales.view",
@@ -470,6 +623,35 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "appointments.book",
     "appointments.viewIntake",
     "appointments.verifyIntake",
+    "billing.package.view",
+    "billing.package.manage",
+    "billing.package.signoff",
+  ],
+  accounts: [
+    "billing.prepaid.view",
+    "billing.payment.record",
+    "billing.payment.verify",
+    "billing.emi.verify",
+    "billing.bill",
+    "billing.invoice.issue",
+    "audit.view",
+    "billing.package.view",
+    "billing.invoice.cancel.request",
+    "billing.invoice.cancel.approve",
+    "billing.refund.request",
+    "billing.refund.approve",
+    "billing.refund.execute",
+    "billing.exception.resolve",
+    "billing.reconcile",
+    "billing.cash",
+    "billing.cash.review",
+    "billing.period",
+    "billing.reports",
+    "billing.transfer.request",
+    "billing.transfer.approve",
+    "billing.transfer.execute",
+    "billing.merge.review",
+    "billing.invoice.send",
   ],
 };
 
@@ -485,6 +667,7 @@ export const ROLE_CAPABILITIES: Record<Role, ReadonlySet<Capability>> = {
   doctor: new Set(CAPS.doctor),
   ot_team: new Set(CAPS.ot_team),
   post_sales_consultant: new Set(CAPS.post_sales_consultant),
+  accounts: new Set(CAPS.accounts),
   crm_admin: new Set(CAPABILITIES), // super-user
 };
 
@@ -570,6 +753,15 @@ export function routeCapability(pathname: string): Capability | null {
   if (pathname.startsWith("/whatsapp")) return "leads.whatsapp";
   if (pathname.startsWith("/calls")) return "calls.view";
   if (pathname.startsWith("/quotes")) return "quotes.view";
+  if (pathname.startsWith("/billing/items")) return "billing.master";
+  if (pathname.startsWith("/billing/entities")) return "billing.master";
+  if (pathname.startsWith("/billing/packages")) return "billing.master";
+  if (pathname.startsWith("/billing/patient-packages")) return "billing.package.view";
+  if (pathname.startsWith("/billing/exceptions")) return "billing.exception.resolve";
+  if (pathname.startsWith("/billing/reconcile")) return "billing.reconcile";
+  if (pathname.startsWith("/billing/cash")) return "billing.cash";
+  if (pathname.startsWith("/billing/reports")) return "billing.reports";
+  if (pathname.startsWith("/billing")) return "billing.prepaid.view";
   return null;
 }
 
@@ -587,7 +779,11 @@ export const NO_ACCESS_PATH = "/no-access";
 /// which is what keeps the guard loop-free.
 export function landingPath(role: string | undefined | null): string {
   const preferred =
-    role === "doctor" || role === "ot_team" || role === "post_sales_consultant" ? "/post-sales" : "/leads";
+    role === "doctor" || role === "ot_team" || role === "post_sales_consultant"
+      ? "/post-sales"
+      : role === "accounts"
+        ? "/billing/payments"
+        : "/leads";
   const cap = routeCapability(preferred);
   if (cap && !can(role, cap)) return NO_ACCESS_PATH;
   return preferred;

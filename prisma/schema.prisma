@@ -179,6 +179,14 @@ model Lead {
   credits             PatientCredit[]
   intakeResponses     IntakeResponse[]
   treatmentPlans      TreatmentPlan[]
+  // Money (§3.4). RESTRICT, never cascade: deleting or merging a lead must not take a
+  // patient's payments or prepaid history with it (ENO08, G02).
+  payments            PaymentSource[]
+  prepaidRecords      PrepaidRecord[]
+  deliveryOrders      EmiDeliveryOrder[]
+  billingPreviews     BillingPreview[]
+  billingInvoices     BillingInvoice[]
+  patientPackages     PatientPackage[]
 
   @@index([status])
   @@index([phone])
@@ -872,6 +880,12 @@ model Branch {
   upiId             String?
   qrImage           Bytes? // Razorpay/UPI QR PNG bytes (stored here so it survives redeploys)
 
+  // The legal entity (GSTIN) this branch bills and collects under (§3.4 ENO13). Two
+  // branches share money scope ONLY if they share an entity — the same CARA name with
+  // a different GSTIN is a different scope (PKG12).
+  billingEntityId String?
+  billingEntity   BillingEntity? @relation(fields: [billingEntityId], references: [id], onDelete: Restrict)
+
   // Branch manager (a staff login). SetNull so deleting the user doesn't drop the branch.
   managerId String?
   manager   User?   @relation("BranchManager", fields: [managerId], references: [id], onDelete: SetNull)
@@ -898,6 +912,8 @@ model Branch {
   campaignSettings      CampaignSetting[]
   postSalesJourneys     PostSalesJourney[]   @relation("JourneyBranch")
   adSpend               AdSpend[]            @relation("AdSpendBranch")
+  billingPrices         BillingBranchPrice[]
+  paymentsCollected     PaymentSource[]
 
   // ── Scheduling (§3.2) ──
   hours              BranchHours[]
@@ -2350,4 +2366,1057 @@ model TimeBlock {
   removedAt   DateTime?
 
   @@index([userId, startAt])
+}
+
+// ── Billing, invoicing, packages & payments (§3.4, docs/billing-plan.md) ─────────────
+// Money here is Decimal(14,2) — paise precision — never the whole-rupee Ints the older
+// quote/deposit tables use. Every financial row is append-only: corrections are new rows.
+
+/// A billable service or product (§3.4 BIL01). The identity only — its name, price and
+/// tax live on immutable versions, so a price or rate change never rewrites a bill that
+/// already used the old one (BIL02, INV01).
+model BillingItem {
+  id            String   @id @default(cuid())
+  /// The clinic's item code. Unique; what the upload matches on.
+  code          String   @unique
+  /// service | product — decides SAC vs HSN and the launch price-mode rule.
+  kind          String
+  /// The quote catalogue row this was copied from, when it was (scripts/seedBillingItems.ts).
+  catalogItemId String?  @unique
+  createdById   String?
+  createdAt     DateTime @default(now())
+
+  versions     BillingItemVersion[]
+  branchPrices BillingBranchPrice[]
+
+  @@index([kind])
+}
+
+/// One version of an item's commercial and tax terms (§3.4 BIL02, BIL03, INV01).
+///
+/// draft → published (or draft → discarded). Only a PUBLISHED version can be billed, and
+/// only one is in force at any instant: publishing a new one closes the previous one's
+/// `effectiveTo` at the new `effectiveFrom`; retiring an item end-dates it the same way. A published version is never edited — changing anything means
+/// a new version, which is what keeps yesterday's invoice exactly as issued.
+///
+/// The tax fields are deliberately NULLABLE: an unset rate is "not configured" and blocks
+/// billing. It is never read as zero (BIL03, INV02). A zero rate is a real value and must
+/// carry `zeroRateReference` — the notification or reason that makes it zero.
+model BillingItemVersion {
+  id                String      @id @default(cuid())
+  itemId            String
+  item              BillingItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  version           Int
+  /// draft | published | discarded
+  status            String      @default("draft")
+  name              String
+  category          String
+  /// half_day | full_day for the fixed-price hair transplant items (BIL09); else null.
+  surgeryCategory   String?
+  /// session | surgery | unit | ml | … — what one quantity means.
+  unit              String
+  /// HSN for products, SAC for services.
+  hsnSac            String?
+  /// Total GST % (CGST + SGST, or IGST). Null = not configured.
+  gstRate           Decimal?    @db.Decimal(5, 2)
+  zeroRateReference String?
+  /// inclusive | exclusive. Null = not configured.
+  priceMode         String?
+  /// Central price in `priceMode`. A branch may override it (BillingBranchPrice).
+  price             Decimal?    @db.Decimal(14, 2)
+  /// Branches it may be sold at. Empty = every branch.
+  branchIds         String[]    @default([])
+  /// Products whose stock is counted and reserved before an invoice issues (BIL04, BIL11).
+  stockTracked      Boolean     @default(false)
+  /// Who signs a service off as delivered (doctor | ot_team | therapist …), for packages.
+  completionSource  String?
+  effectiveFrom     DateTime
+  effectiveTo       DateTime?
+  /// Why this version exists — mandatory on publish (ENO18).
+  reason            String?
+  createdById       String?
+  createdAt         DateTime    @default(now())
+  publishedById     String?
+  publishedAt       DateTime?
+
+  @@unique([itemId, version])
+  @@index([status, effectiveFrom])
+}
+
+/// A branch's own price for an item (§3.4 BIL02 — "resolve approved central and branch
+/// prices"). Immutable like versions: changing it closes this row and adds another.
+/// Price only — the tax terms are the item's, identical at every branch.
+model BillingBranchPrice {
+  id            String      @id @default(cuid())
+  itemId        String
+  item          BillingItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  branchId      String
+  branch        Branch      @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  price         Decimal     @db.Decimal(14, 2)
+  effectiveFrom DateTime
+  effectiveTo   DateTime?
+  reason        String
+  createdById   String?
+  createdAt     DateTime    @default(now())
+
+  @@index([itemId, branchId, effectiveFrom])
+}
+
+/// A legal entity that bills and collects (§3.4 ENO13, PC01, PKG12): one GSTIN, one
+/// state, one invoice series. Branches point at it. Money never crosses entities without
+/// an approved transfer, even when the brand name is the same.
+model BillingEntity {
+  id           String   @id @default(cuid())
+  /// Short code, e.g. "CHPL-MH".
+  code         String   @unique
+  /// Invoice number prefix, ≤5 characters (e.g. "MH"). Numbers read MH/2627/00001 —
+  /// Rule 46 caps an invoice number at 16 characters, so the entity code can't be the
+  /// series. Required before this entity can issue an invoice.
+  invoicePrefix String? @unique
+  /// Accounting is closed up to and including this IST date (G07). Nothing is rewritten in
+  /// a closed period: a late entry keeps its original date but is POSTED in the current one.
+  periodLockedThrough DateTime? @db.Date
+  legalName    String
+  gstin        String   @unique
+  /// GST state code (first two digits of the GSTIN), e.g. "27" Maharashtra.
+  stateCode    String
+  stateName    String
+  addressLine1 String?
+  addressLine2 String?
+  city         String?
+  pincode      String?
+  active       Boolean  @default(true)
+  createdById  String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  branches       Branch[]
+  payments       PaymentSource[]
+  prepaidRecords PrepaidRecord[]
+  deliveryOrders EmiDeliveryOrder[]
+  invoiceSeries  InvoiceSeries[]
+  invoices       BillingInvoice[]
+}
+
+/// A configured EMI lender (§3.4 PAY08) — Bajaj EMI, Arthsutra, Fatakpay …
+model EmiPartner {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  deliveryOrders EmiDeliveryOrder[]
+}
+
+/// A file kept as evidence for money: a lender's Delivery Order, a POS slip, a bank
+/// screenshot. In the database (size-capped) like intake photos, served only through a
+/// session- and capability-gated route.
+model BillingAttachment {
+  id           String   @id @default(cuid())
+  /// emi_do | payment_proof
+  kind         String
+  fileName     String
+  mime         String
+  size         Int
+  bytes        Bytes
+  uploadedById String?
+  createdAt    DateTime @default(now())
+
+  deliveryOrders EmiDeliveryOrder[]
+  payments       PaymentSource[]
+}
+
+/// A lender-issued Delivery Order (§3.4 PAY08). Its VERIFICATION — not a loan approval,
+/// not the lender's later bank deposit — is what confirms the financed amount for
+/// invoice cover. Verifying creates exactly one PaymentSource (mode emi). A pending DO
+/// may be replaced by a revision; a verified one is final here (a later lender change is
+/// an Accounts exception).
+model EmiDeliveryOrder {
+  id              String            @id @default(cuid())
+  partnerId       String
+  partner         EmiPartner        @relation(fields: [partnerId], references: [id], onDelete: Restrict)
+  doNumber        String
+  revision        Int               @default(1)
+  leadId          String
+  lead            Lead              @relation(fields: [leadId], references: [id], onDelete: Restrict)
+  entityId        String
+  entity          BillingEntity     @relation(fields: [entityId], references: [id], onDelete: Restrict)
+  branchId        String
+  /// The DO's own transaction date — the grouping date if it funds an advance (PC02).
+  doDate          DateTime          @db.Date
+  currency        String            @default("INR")
+  financedAmount  Decimal           @db.Decimal(14, 2)
+  /// Any service/use restriction the DO states. Kept with the source (PC02).
+  useRestrictions String?
+  /// advance | direct — what the confirmed money will be used for.
+  purpose         String            @default("direct")
+  payerName       String
+  attachmentId    String
+  attachment      BillingAttachment @relation(fields: [attachmentId], references: [id], onDelete: Restrict)
+  /// pending | verified | rejected | superseded
+  status          String            @default("pending")
+  verifiedById    String?
+  verifiedAt      DateTime?
+  rejectedReason  String?
+  idempotencyKey  String            @unique
+  createdById     String?
+  createdAt       DateTime          @default(now())
+
+  payment PaymentSource?
+
+  @@unique([partnerId, doNumber, revision])
+  @@index([status])
+  @@index([leadId])
+}
+
+/// One payment from (or on behalf of) a patient (§3.4 PAY01, PAY02, PC02). Append-only
+/// in substance: its amount, mode and original date never change; status moves forward
+/// (pending → confirmed | failed | rejected) and a later reversal is a ledger event.
+///
+/// `businessDate` is the ORIGINAL transaction date in IST — the POS success date, the
+/// bank-evidenced received date, the DO date — never the day someone verified it or the
+/// day the bank settled it. It is what groups advances into daily prepaid records.
+/// Confirmation (may this money cover a bill?) and settlement (has it reached CARA's
+/// bank?) are separate statuses: a successful POS or verified DO covers a bill today
+/// while settlement is still pending (PAY13).
+model PaymentSource {
+  id                     String             @id @default(cuid())
+  leadId                 String
+  lead                   Lead               @relation(fields: [leadId], references: [id], onDelete: Restrict)
+  entityId               String
+  entity                 BillingEntity      @relation(fields: [entityId], references: [id], onDelete: Restrict)
+  /// The collecting branch.
+  branchId               String
+  branch                 Branch             @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  currency               String             @default("INR")
+  /// cash | card_pos | upi | bank_transfer | emi
+  mode                   String
+  /// advance (→ a daily prepaid record) | direct (→ applied straight to a bill)
+  purpose                String
+  amount                 Decimal            @db.Decimal(14, 2)
+  /// Who paid — may differ from the patient (a parent, a spouse).
+  payerName              String
+  payerRelation          String?
+  businessDate           DateTime           @db.Date
+  /// Terminal / UTR / UPI / receipt reference as the provider printed it.
+  reference              String?
+  /// entity + mode + normalised reference, so one provider reference is one payment.
+  referenceKey           String?            @unique
+  /// pending | confirmed | failed | rejected
+  status                 String             @default("pending")
+  /// cash | bank_verified | pos_successful | emi_do — what confirmed it.
+  basis                  String?
+  evidenceNote           String?
+  attachmentId           String?
+  attachment             BillingAttachment? @relation(fields: [attachmentId], references: [id], onDelete: Restrict)
+  emiDoId                String?            @unique
+  emiDo                  EmiDeliveryOrder?  @relation(fields: [emiDoId], references: [id], onDelete: Restrict)
+  recordedById           String?
+  recordedAt             DateTime           @default(now())
+  confirmedById          String?
+  confirmedAt            DateTime?
+  rejectedReason         String?
+  /// not_applicable (cash, bank-verified) | pending (POS, EMI) | settled
+  settlementStatus       String             @default("not_applicable")
+  expectedSettlementDate DateTime?          @db.Date
+  settledAt              DateTime?
+  /// The accounting date it's posted in — its own date, or the first open day when that
+  /// falls in a closed period (G07). Null = same as businessDate.
+  postedDate             DateTime?          @db.Date
+  idempotencyKey         String             @unique
+
+  portions FundingPortion[]
+
+  @@index([leadId, status])
+  @@index([status, mode])
+  @@index([businessDate])
+}
+
+/// A disjoint slice of a confirmed payment, given one purpose (§3.4 PAY01 "every
+/// confirmed rupee has one disposition"). An advance portion belongs to a daily prepaid
+/// record; a direct portion waits to be applied to a bill. Portions of one source never
+/// sum past the source.
+model FundingPortion {
+  id        String         @id @default(cuid())
+  sourceId  String
+  source    PaymentSource  @relation(fields: [sourceId], references: [id], onDelete: Restrict)
+  /// advance | direct
+  purpose   String
+  amount    Decimal        @db.Decimal(14, 2)
+  recordId  String?
+  record    PrepaidRecord? @relation(fields: [recordId], references: [id], onDelete: Restrict)
+  createdAt DateTime       @default(now())
+
+  entries      LedgerEntry[]
+  applications InvoiceFunding[]
+
+  @@index([sourceId])
+  @@index([recordId])
+}
+
+/// The internal, digital prepaid record (§3.4 PC01): ONE per patient, per IST payment
+/// date, per legal entity (GSTIN), per currency — enforced by the unique key, so two
+/// cashiers confirming the same patient's money at once still share one record. Not a
+/// card, not a printout, no tax fields (PC07). Its balance is never stored: it is derived
+/// from the ledger entries of its portions.
+model PrepaidRecord {
+  id           String        @id @default(cuid())
+  leadId       String
+  lead         Lead          @relation(fields: [leadId], references: [id], onDelete: Restrict)
+  entityId     String
+  entity       BillingEntity @relation(fields: [entityId], references: [id], onDelete: Restrict)
+  currency     String        @default("INR")
+  businessDate DateTime      @db.Date
+  createdAt    DateTime      @default(now())
+
+  portions   FundingPortion[]
+  entries    LedgerEntry[]
+  quoteLinks PrepaidQuoteLink[]
+
+  @@unique([leadId, entityId, currency, businessDate])
+  @@index([leadId])
+}
+
+/// An optional business reference from a prepaid record to a quote (§3.4 PC05). Purely
+/// informational: adding or removing it moves, reserves and locks no money.
+model PrepaidQuoteLink {
+  id          String        @id @default(cuid())
+  recordId    String
+  record      PrepaidRecord @relation(fields: [recordId], references: [id], onDelete: Restrict)
+  quoteId     String
+  createdById String?
+  createdAt   DateTime      @default(now())
+  removedById String?
+  removedAt   DateTime?
+
+  @@index([recordId])
+}
+
+/// Money temporarily reserved for ONE operation — an invoice being finalized, a refund
+/// under review, a dispute (§3.4 G04, PC04). Only that operation can use it. The
+/// operation key makes placing it idempotent: a retry returns the same hold.
+model BillingHold {
+  id           String    @id @default(cuid())
+  operationKey String    @unique
+  leadId       String
+  /// invoice | refund | dispute | check
+  purpose      String
+  refType      String?
+  refId        String?
+  /// active | released | consumed
+  status       String    @default("active")
+  createdById  String?
+  createdAt    DateTime  @default(now())
+  closedAt     DateTime?
+
+  entries LedgerEntry[]
+}
+
+/// The prepaid ledger (§3.4 PAY05, G02, G04). Append-only, one row per movement on one
+/// funding portion:
+///   credit  — confirmed advance money added at full face value (no GST — INV08)
+///   hold    — reserved for a BillingHold;  release — that reservation given back
+///   redeem  — used to settle a bill (from a hold, or directly)
+///   refund  — returned to the patient;     reverse — a confirmed payment undone
+/// available = credit − reverse − refund − redeem − (hold − release − redeem/refund made from that hold),
+/// and is never allowed below zero.
+model LedgerEntry {
+  id          String         @id @default(cuid())
+  recordId    String
+  record      PrepaidRecord  @relation(fields: [recordId], references: [id], onDelete: Restrict)
+  portionId   String
+  portion     FundingPortion @relation(fields: [portionId], references: [id], onDelete: Restrict)
+  kind        String
+  amount      Decimal        @db.Decimal(14, 2)
+  holdId      String?
+  hold        BillingHold?   @relation(fields: [holdId], references: [id], onDelete: Restrict)
+  refType     String?
+  refId       String?
+  reason      String?
+  createdById String?
+  createdAt   DateTime       @default(now())
+
+  @@index([recordId])
+  @@index([portionId])
+  @@index([holdId])
+}
+
+/// Per-entity, per-financial-year invoice counter (§3.4 INV06). Incremented under a row
+/// lock INSIDE the issuing transaction, so a number is consumed only by an invoice that
+/// committed — no gaps from failed attempts, and never reused.
+model InvoiceSeries {
+  id            String        @id @default(cuid())
+  entityId      String
+  entity        BillingEntity @relation(fields: [entityId], references: [id], onDelete: Restrict)
+  /// "2026-27"
+  financialYear String
+  lastNumber    Int           @default(0)
+
+  @@unique([entityId, financialYear])
+}
+
+/// A bill being prepared (§3.4 BIL10) — not an invoice: no number, no PDF. Lines hold the
+/// item terms resolved when they were added (version + price), so a master change never
+/// silently changes a bill on screen; "Refresh prices" re-resolves deliberately (BIL02).
+/// Every change recalculates `calcHash`; an approval is tied to the hash, so any change
+/// voids it (PC05, ENO04).
+model BillingPreview {
+  id                String                  @id @default(cuid())
+  leadId            String
+  lead              Lead                    @relation(fields: [leadId], references: [id], onDelete: Restrict)
+  /// The supplying branch — decides the entity (GSTIN) and invoice series.
+  branchId          String
+  entityId          String
+  /// The quote this was copied from, if any. Optional; never locks money (BIL05, PC05).
+  quoteId           String?
+  /// Set when this bill is the REPLACEMENT for a cancelled invoice (INV11): the held
+  /// money of that correction pays it first.
+  correctionId      String?                 @unique
+  /// draft | issued | abandoned
+  status            String                  @default("draft")
+  billDiscountType  String?
+  billDiscountValue Decimal?                @db.Decimal(14, 2)
+  calcHash          String?
+  createdById       String?
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
+
+  lines     BillingPreviewLine[]
+  funding   BillingPreviewFunding[]
+  approvals BillingApproval[]
+  invoice   BillingInvoice?
+
+  @@index([leadId, status])
+}
+
+model BillingPreviewLine {
+  id               String         @id @default(cuid())
+  previewId        String
+  preview          BillingPreview @relation(fields: [previewId], references: [id], onDelete: Cascade)
+  sortOrder        Int            @default(0)
+  itemId           String
+  /// The item version and unit price resolved when the line was added or refreshed.
+  itemVersionId    String
+  unitPrice        Decimal        @db.Decimal(14, 2)
+  /// central | branch
+  priceSource      String
+  quantity         Decimal        @db.Decimal(10, 3)
+  /// An authorized final unit price (in the item's price mode) and why (ENO04).
+  finalUnitPrice   Decimal?       @db.Decimal(14, 2)
+  finalPriceReason String?
+  discountType     String?
+  discountValue    Decimal?       @db.Decimal(14, 2)
+  /// For a stock-tracked product: the desk confirms it's in hand to supply (BIL04/BIL11),
+  /// until the inventory module counts stock.
+  stockConfirmed   Boolean        @default(false)
+  /// Set on the lines of a package (PKG01): which package version, and which sale of it
+  /// (one group per package added — two of the same package are two groups). Package
+  /// lines are priced at the component's allocated base, always tax-exclusive.
+  packageVersionId String?
+  packageGroup     String?
+  /// Overrides the item's price mode — "exclusive" for package components. Null = item's.
+  priceMode        String?
+
+  @@index([previewId])
+}
+
+/// What the patient pays the bill with (§3.4 PAY06): chosen amounts from daily prepaid
+/// records and from confirmed direct payments. Re-checked against the ledger at issue.
+model BillingPreviewFunding {
+  id        String         @id @default(cuid())
+  previewId String
+  preview   BillingPreview @relation(fields: [previewId], references: [id], onDelete: Cascade)
+  /// prepaid | direct
+  kind      String
+  recordId  String?
+  portionId String?
+  amount    Decimal        @db.Decimal(14, 2)
+
+  @@index([previewId])
+}
+
+/// An approval of a discount / final price beyond the approver-free limit (§3.4 BIL06,
+/// ENO03). Bound to the exact calculation hash: any later change needs a new approval.
+/// The approver is never the person who prepared the bill.
+model BillingApproval {
+  id           String         @id @default(cuid())
+  previewId    String
+  preview      BillingPreview @relation(fields: [previewId], references: [id], onDelete: Cascade)
+  calcHash     String
+  approvedById String
+  reason       String
+  createdAt    DateTime       @default(now())
+
+  @@index([previewId])
+}
+
+/// An issued, fully paid B2C invoice (§3.4 INV05–INV09). Immutable: lines, taxes,
+/// supplier and patient details are snapshotted at issue and every reprint renders the
+/// snapshot (INV06). Corrections are cancellation + replacement (Phase 5), never edits.
+model BillingInvoice {
+  id            String         @id @default(cuid())
+  number        String         @unique
+  entityId      String
+  entity        BillingEntity  @relation(fields: [entityId], references: [id], onDelete: Restrict)
+  branchId      String
+  leadId        String
+  lead          Lead           @relation(fields: [leadId], references: [id], onDelete: Restrict)
+  previewId     String         @unique
+  preview       BillingPreview @relation(fields: [previewId], references: [id], onDelete: Restrict)
+  quoteId       String?
+  financialYear String
+  issuedAt      DateTime       @default(now())
+  /// issued | cancellation_requested | cancelled (Phase 5)
+  status        String         @default("issued")
+  currency      String         @default("INR")
+  taxProfile    String
+  taxableValue  Decimal        @db.Decimal(14, 2)
+  cgst          Decimal        @db.Decimal(14, 2)
+  sgst          Decimal        @db.Decimal(14, 2)
+  igst          Decimal        @db.Decimal(14, 2)
+  roundOff      Decimal        @db.Decimal(14, 2)
+  grandTotal    Decimal        @db.Decimal(14, 2)
+  calcHash      String
+  /// Everything the document shows, frozen: supplier, recipient, lines, rate groups,
+  /// funding. The PDF and the screen render THIS.
+  snapshot      Json
+  operationKey  String         @unique
+  issuedById    String?
+  /// The cancelled invoice this one replaces (INV11) — a permanent link both ways.
+  replacesInvoiceId String?    @unique
+  cancelledAt       DateTime?
+  cancelledById     String?
+
+  lines       BillingInvoiceLine[]
+  funding     InvoiceFunding[]
+  corrections InvoiceCorrection[]
+
+  @@index([leadId])
+  @@index([entityId, issuedAt])
+}
+
+model BillingInvoiceLine {
+  id             String         @id @default(cuid())
+  invoiceId      String
+  invoice        BillingInvoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  sortOrder      Int
+  itemId         String
+  itemVersionId  String
+  itemCode       String
+  name           String
+  kind           String
+  hsnSac         String
+  quantity       Decimal        @db.Decimal(10, 3)
+  priceMode      String
+  unitPrice      Decimal        @db.Decimal(14, 2)
+  finalUnitPrice Decimal?       @db.Decimal(14, 2)
+  referenceBase  Decimal        @db.Decimal(14, 2)
+  discount       Decimal        @db.Decimal(14, 2)
+  taxableValue   Decimal        @db.Decimal(14, 2)
+  gstRate        Decimal        @db.Decimal(5, 2)
+  cgst           Decimal        @db.Decimal(14, 2)
+  sgst           Decimal        @db.Decimal(14, 2)
+  igst           Decimal        @db.Decimal(14, 2)
+  gross          Decimal        @db.Decimal(14, 2)
+  packageVersionId String?
+  packageGroup     String?
+
+  @@index([invoiceId])
+}
+
+/// One funding application on an issued invoice (§3.4 INV07, PC04, PAY06): which portion
+/// of which payment paid how much — a prepaid redemption (with its ledger entry) or a
+/// direct payment applied whole or in part. Permanent; sums to the invoice total.
+model InvoiceFunding {
+  id        String         @id @default(cuid())
+  invoiceId String
+  invoice   BillingInvoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  /// prepaid | direct | replacement (money carried from a cancelled invoice — INV11)
+  kind      String
+  portionId String
+  portion   FundingPortion @relation(fields: [portionId], references: [id], onDelete: Restrict)
+  recordId  String?
+  amount    Decimal        @db.Decimal(14, 2)
+  /// For kind replacement: the held amount it was applied from.
+  replacementFundingId String?
+  createdAt DateTime       @default(now())
+
+  @@index([invoiceId])
+  @@index([portionId])
+}
+
+/// A sellable package (§3.4 PKG01) — the identity; its contents live on versions.
+model BillingPackage {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  versions BillingPackageVersion[]
+}
+
+/// One version of a package's terms (§3.4 PKG01): which services and products, how many
+/// units of each, and each component's allocated selling base. Each component is taxed
+/// at its OWN item's rate (INV04) — there is no package-level rate. Immutable once
+/// published; a patient's purchased package keeps the version they bought (PKG02).
+model BillingPackageVersion {
+  id                String         @id @default(cuid())
+  packageId         String
+  package           BillingPackage @relation(fields: [packageId], references: [id], onDelete: Restrict)
+  version           Int
+  /// draft | published | discarded
+  status            String         @default("draft")
+  name              String
+  description       String?
+  /// Days the package can be used, counted from the invoice date (PKG10).
+  validityDays      Int?
+  cancellationTerms String?
+  /// Branches it may be sold at. Empty = every branch.
+  branchIds         String[]       @default([])
+  effectiveFrom     DateTime
+  effectiveTo       DateTime?
+  reason            String?
+  createdById       String?
+  createdAt         DateTime       @default(now())
+  publishedById     String?
+  publishedAt       DateTime?
+
+  components BillingPackageComponent[]
+
+  @@unique([packageId, version])
+  @@index([status, effectiveFrom])
+}
+
+model BillingPackageComponent {
+  id                String                @id @default(cuid())
+  versionId         String
+  version           BillingPackageVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  itemId            String
+  /// Sessions / surgeries / product units this package grants.
+  units             Int
+  /// The tax-exclusive selling base allocated to ONE unit of this component. Zero is a
+  /// complimentary (included) component — a care kit, say — never charged again.
+  allocatedUnitBase Decimal               @db.Decimal(14, 2)
+  sortOrder         Int                   @default(0)
+
+  @@index([versionId])
+}
+
+/// A package a patient bought (§3.4 PKG02, PKG03) — created ONLY inside the transaction
+/// that issues its fully paid invoice, so an unpaid or unissued bill grants nothing.
+/// Unique per (invoice, package group): replaying the issue can't grant twice.
+model PatientPackage {
+  id                 String         @id @default(cuid())
+  leadId             String
+  lead               Lead           @relation(fields: [leadId], references: [id], onDelete: Restrict)
+  invoiceId          String
+  packageGroup       String
+  packageVersionId   String
+  name               String
+  /// The money scope: sessions are used only under this entity's GSTIN (PKG11, PKG12).
+  entityId           String
+  sellingBranchId    String
+  /// active | stop_requested | stopped
+  status             String         @default("active")
+  validFrom          DateTime       @db.Date
+  validUntil         DateTime?      @db.Date
+  originalValidUntil DateTime?      @db.Date
+  cancellationTerms  String?
+  createdAt          DateTime       @default(now())
+
+  items   PatientPackageItem[]
+  changes PatientPackageChange[]
+
+  @@unique([invoiceId, packageGroup])
+  @@index([leadId])
+}
+
+/// One benefit inside a patient's package — "4 PRP sessions", "1 care kit". Its balance is
+/// never stored: it's derived from the unit events (PKG05).
+model PatientPackageItem {
+  id            String         @id @default(cuid())
+  packageId     String
+  package       PatientPackage @relation(fields: [packageId], references: [id], onDelete: Restrict)
+  itemId        String
+  itemVersionId String
+  name          String
+  kind          String
+  unit          String
+  unitsGranted  Int
+  /// Net (post-discount, pre-GST) value of all units, from the invoice line — what
+  /// delivery recognises, a unit at a time (PKG14).
+  totalValue    Decimal        @db.Decimal(14, 2)
+
+  events PackageUnitEvent[]
+
+  @@index([packageId])
+  @@index([itemId])
+}
+
+/// The session ledger (§3.4 PKG05–PKG08, PKG14, PKG15). Append-only:
+///   grant    — units bought (at invoice issue)
+///   reserve  — held for one appointment;  release — given back (cancel, no-show, move)
+///   consume  — delivered, from a SIGNED clinical event (or a product handed over)
+///   reverse  — a signed correction of one consume
+///   retire   — unused units ended by an approved stoppage
+/// A reservation counts only while its appointment is live, so a failed hook can never
+/// leave a unit double-held. `sourceKey` deduplicates: the same sign-off twice is one use.
+model PackageUnitEvent {
+  id            String             @id @default(cuid())
+  itemId        String
+  item          PatientPackageItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  kind          String
+  units         Int
+  appointmentId String?
+  encounterId   String?
+  /// Where it happened — the treating branch for a consume.
+  branchId      String?
+  /// Delivered value recognised by this event (consume +, reverse −). PKG14.
+  value         Decimal?           @db.Decimal(14, 2)
+  signedById    String?
+  reversesId    String?            @unique
+  reason        String?
+  sourceKey     String?            @unique
+  createdById   String?
+  createdAt     DateTime           @default(now())
+
+  @@index([itemId])
+  @@index([appointmentId])
+}
+
+/// A requested / decided change to a patient's package (§3.4 PKG10, PKG15): validity
+/// extensions and stoppage, each with a reason and an approver who isn't the requester.
+model PatientPackageChange {
+  id            String         @id @default(cuid())
+  packageId     String
+  package       PatientPackage @relation(fields: [packageId], references: [id], onDelete: Restrict)
+  /// extend | stop
+  kind          String
+  /// requested | approved | rejected
+  status        String         @default("requested")
+  newValidUntil DateTime?      @db.Date
+  reason        String
+  requestedById String?
+  requestedAt   DateTime       @default(now())
+  decidedById   String?
+  decidedAt     DateTime?
+  decisionNote  String?
+
+  @@index([packageId, status])
+}
+
+/// Cancelling a wrong issued invoice and replacing it (§3.4 INV11). One active chain per
+/// invoice. requested → (independent) approved → reissued; or rejected.
+///
+/// On approval the original is marked Cancelled (number, PDF, lines and taxes kept) and
+/// each of its funding applications is carried into a RESTRICTED, source-traced hold
+/// (ReplacementFunding) that can only pay the replacement — never refunded, never back in
+/// the prepaid ledger. The replacement applies the hold first; a higher total needs a
+/// confirmed top-up; a lower total leaves a residual reported to Accounts.
+model InvoiceCorrection {
+  id                   String         @id @default(cuid())
+  invoiceId            String
+  invoice              BillingInvoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  /// requested | approved | rejected | reissued
+  status               String         @default("requested")
+  reason               String
+  evidence             String?
+  requestedById        String?
+  requestedAt          DateTime       @default(now())
+  decidedById          String?
+  decidedAt            DateTime?
+  decisionNote         String?
+  /// Accounts' reference for the required statutory adjustment (R6) — recorded before
+  /// the financial cancellation completes.
+  externalTaxRef       String?
+  /// The approver checked what was delivered (sessions, goods) before approving.
+  deliveryReviewed     Boolean        @default(false)
+  replacementInvoiceId String?        @unique
+  /// Held money the replacement didn't need — restricted, for Accounts (C04).
+  residualAmount       Decimal?       @db.Decimal(14, 2)
+
+  heldFunds ReplacementFunding[]
+
+  @@index([invoiceId, status])
+}
+
+/// One funding application of a cancelled invoice, held for its replacement only.
+model ReplacementFunding {
+  id                    String            @id @default(cuid())
+  correctionId          String
+  correction            InvoiceCorrection @relation(fields: [correctionId], references: [id], onDelete: Restrict)
+  /// The original InvoiceFunding row it reverses — once (unique).
+  originalApplicationId String            @unique
+  kind                  String
+  portionId             String
+  recordId              String?
+  amount                Decimal           @db.Decimal(14, 2)
+  createdAt             DateTime          @default(now())
+
+  @@index([correctionId])
+}
+
+/// A refund of an UNUSED advance or a never-applied bill payment (§3.4 PAY10, PAY11,
+/// PC06). Never of money that funded an issued invoice, nor of a cancellation's held or
+/// residual money — those simply aren't selectable. requested → approved (by someone
+/// else) → processing → succeeded | failed; or rejected / cancelled. Only the refund
+/// amount is reserved, and it stays reserved while the outcome is unknown.
+model RefundRequest {
+  id                String             @id @default(cuid())
+  leadId            String
+  entityId          String
+  amount            Decimal            @db.Decimal(14, 2)
+  /// cash | bank_transfer | upi | card_reversal
+  method            String
+  beneficiaryName   String
+  beneficiaryDetail String?
+  reason            String
+  /// requested | approved | processing | succeeded | failed | rejected | cancelled
+  status            String             @default("requested")
+  /// For a cash refund: the branch whose drawer pays it (cash close, PAY14).
+  branchId          String?
+  /// The BillingHold reserving the prepaid part (if any).
+  holdOperationKey  String?            @unique
+  operationKey      String             @unique
+  requestedById     String?
+  requestedAt       DateTime           @default(now())
+  decidedById       String?
+  decidedAt         DateTime?
+  decisionNote      String?
+  executedById      String?
+  executedAt        DateTime?
+  providerRef       String?
+  outcomeNote       String?
+
+  allocations RefundAllocation[]
+
+  @@index([leadId, status])
+}
+
+/// Which money a refund comes from, per source (PAY10 "checked per source portion").
+model RefundAllocation {
+  id        String        @id @default(cuid())
+  refundId  String
+  refund    RefundRequest @relation(fields: [refundId], references: [id], onDelete: Restrict)
+  /// prepaid | direct
+  kind      String
+  recordId  String?
+  portionId String?
+  amount    Decimal       @db.Decimal(14, 2)
+
+  @@index([refundId])
+  @@index([portionId])
+}
+
+/// Money taken off a confirmed bill-payment portion by something other than an invoice:
+/// a bank reversal (PAY12) or moving an overpayment into prepaid (PAY09). Append-only.
+model PortionDeduction {
+  id          String   @id @default(cuid())
+  portionId   String
+  /// reversal | reclass
+  kind        String
+  amount      Decimal  @db.Decimal(14, 2)
+  reason      String?
+  refId       String?
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  @@index([portionId])
+}
+
+/// A payment the bank or provider took back (§3.4 PAY12): chargeback, failed settlement,
+/// lender repudiation. What was still unused is removed; what was already spent becomes an
+/// Accounts exception — the original paid invoice and any delivered treatment stand.
+model PaymentReversal {
+  id          String   @id @default(cuid())
+  sourceId    String
+  amount      Decimal  @db.Decimal(14, 2)
+  /// Removed from unused prepaid / unapplied bill payment.
+  removed     Decimal  @db.Decimal(14, 2)
+  /// Already spent — handed to Accounts as an exception.
+  uncovered   Decimal  @db.Decimal(14, 2)
+  reason      String
+  exceptionId String?
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  @@index([sourceId])
+}
+
+/// Something only Accounts can settle (§3.4 PAY12, PAY15, INV11 residual): a reversal of
+/// spent money, a replacement's restricted residual. Resolving records the outcome — it
+/// never creates a refund, a credit or spendable prepaid money.
+model AccountsException {
+  id           String    @id @default(cuid())
+  leadId       String?
+  /// reversal_after_use | replacement_residual
+  kind         String
+  amount       Decimal?  @db.Decimal(14, 2)
+  refType      String?
+  refId        String?
+  summary      String
+  /// open | resolved
+  status       String    @default("open")
+  /// The person working it (PAY15 "responsible staff member").
+  assignedToId String?
+  resolution   String?
+  resolvedById String?
+  resolvedAt   DateTime?
+  createdAt    DateTime  @default(now())
+
+  @@index([status, createdAt])
+}
+
+/// A bank deposit matched to the payments it settles (§3.4 PAY13, PAY16). Settling is not
+/// another patient payment: it closes receivables that were already confirmed — a POS
+/// batch, an EMI lender's disbursement. gross = what the patients paid; fee = what the
+/// provider kept; net = what reached the bank. Any unexplained gap is an Accounts
+/// exception, never a patient debt (T30).
+model SettlementMatch {
+  id            String   @id @default(cuid())
+  entityId      String
+  /// The bank's value date — the settlement date, NOT the payment date.
+  bankDate      DateTime @db.Date
+  bankReference String
+  gross         Decimal  @db.Decimal(14, 2)
+  fee           Decimal  @db.Decimal(14, 2)
+  net           Decimal  @db.Decimal(14, 2)
+  /// gross − fee − net; non-zero raises an exception.
+  unexplained   Decimal  @db.Decimal(14, 2)
+  note          String?
+  operationKey  String   @unique
+  matchedById   String?
+  createdAt     DateTime @default(now())
+
+  lines SettlementLine[]
+
+  @@index([entityId, bankDate])
+}
+
+model SettlementLine {
+  id       String          @id @default(cuid())
+  matchId  String
+  match    SettlementMatch @relation(fields: [matchId], references: [id], onDelete: Restrict)
+  /// Each payment settles exactly once.
+  sourceId String          @unique
+  amount   Decimal         @db.Decimal(14, 2)
+}
+
+/// One cash drawer session at a branch (§3.4 PAY14). Expected cash is computed from the
+/// records — opening float + cash collected + additions − cash refunds − drops, deposits
+/// and handovers — and compared with what was counted. The variance is recorded and
+/// reviewed by someone else; original payments are never edited to make it balance.
+model CashShift {
+  id            String    @id @default(cuid())
+  branchId      String
+  openingFloat  Decimal   @db.Decimal(14, 2)
+  openedById    String?
+  openedAt      DateTime  @default(now())
+  /// open | closed | reviewed
+  status        String    @default("open")
+  closedById    String?
+  closedAt      DateTime?
+  expectedCash  Decimal?  @db.Decimal(14, 2)
+  countedCash   Decimal?  @db.Decimal(14, 2)
+  variance      Decimal?  @db.Decimal(14, 2)
+  closeNote     String?
+  reviewedById  String?
+  reviewedAt    DateTime?
+  reviewNote    String?
+
+  movements CashMovement[]
+
+  @@index([branchId, status])
+}
+
+model CashMovement {
+  id        String    @id @default(cuid())
+  shiftId   String
+  shift     CashShift @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  /// safe_drop | bank_deposit | handover | float_add
+  kind      String
+  amount    Decimal   @db.Decimal(14, 2)
+  note      String?
+  byId      String?
+  createdAt DateTime  @default(now())
+
+  @@index([shiftId])
+}
+
+/// A request to use a patient's money or sessions under a DIFFERENT GSTIN (§3.4 PKG12) —
+/// "CARA Mumbai" and "CARA Karnataka" are separate even under one brand and company.
+/// The request itself moves nothing (money is reserved so it isn't spent meanwhile). It
+/// needs a source approval and a destination approval by two different people (neither
+/// the requester) and the recorded arrangement (supplier, contract, tax, settlement).
+/// Only then can Accounts execute exactly the approved amount / units, once — the
+/// original payment and purchase history stay where they were, nothing counts as a new
+/// collection, and the inter-entity balance is left for Accounts to settle.
+model TransferRequest {
+  id                 String    @id @default(cuid())
+  leadId             String
+  /// money | sessions
+  kind               String
+  fromEntityId       String
+  toEntityId         String
+  amount             Decimal?  @db.Decimal(14, 2)
+  /// For money: [{recordId, amount}] at the source.
+  selections         Json?
+  packageItemId      String?
+  units              Int?
+  reason             String
+  evidence           String?
+  /// requested | approved | executed | rejected | cancelled
+  status             String    @default("requested")
+  holdOperationKey   String?   @unique
+  requestedById      String?
+  createdAt          DateTime  @default(now())
+  sourceApprovedById String?
+  sourceApprovedAt   DateTime?
+  destApprovedById   String?
+  destApprovedAt     DateTime?
+  arrangementRef     String?
+  decisionNote       String?
+  executedById       String?
+  executedAt         DateTime?
+  exceptionId        String?
+  operationKey       String    @unique
+
+  @@index([leadId, status])
+}
+
+/// A reviewed merge of two patient records that both hold money (§3.4 ENO08). The merged
+/// record's financial rows move to the surviving patient after a person confirms they are
+/// the same person; this row keeps the merged identity forever. Immutable documents
+/// (issued invoices) keep the name they were issued to.
+model LeadMergeAlias {
+  id              String   @id @default(cuid())
+  survivingLeadId String
+  mergedLeadId    String   @unique
+  mergedName      String
+  mergedPhone     String
+  reason          String
+  moved           Json
+  reviewedById    String?
+  createdAt       DateTime @default(now())
+
+  @@index([survivingLeadId])
+}
+
+/// Sending an issued invoice to the patient (§3.4 INV12, ENO20). One row per attempt; a
+/// double click is one attempt (operation key). A failure leaves the invoice untouched
+/// and becomes an owned Accounts item to resend.
+model InvoiceDelivery {
+  id           String   @id @default(cuid())
+  invoiceId    String
+  channel      String   @default("whatsapp")
+  /// sending | sent | failed
+  status       String   @default("sending")
+  error        String?
+  messageId    String?
+  operationKey String   @unique
+  sentById     String?
+  createdAt    DateTime @default(now())
+
+  @@index([invoiceId])
 }

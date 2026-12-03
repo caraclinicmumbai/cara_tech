@@ -7,6 +7,36 @@ Format: newest first.
 
 ---
 
+## 2026-12-03 — Module 3.4: billing, invoicing, packages and payments (phases 1–7)
+
+Merge of commits `0d63099`, `9052709`, `833fa88`, `f7ae380`, `0d54589`, `512817d`,
+`fb7c826`, `9b31530`. Eight migrations (`20261128120000_billing_item_master` …
+`20261205120000_billing_transfers_merge_delivery`), all additive. New settings keys
+`billing.igstEnabled`, `billing.roundToRupee`, `billing.cashDailyLimit`,
+`billing.discountLimitPct`; optional env `WHATSAPP_TEMPLATE_INVOICE` (+ `_LANG`). New role
+**Accounts** and the `billing.*` capabilities. Docs: new
+**[flows/17-billing-invoicing.md](flows/17-billing-invoicing.md)**, plan and decisions
+D1–D27 in **[billing-plan.md](billing-plan.md)**, README index.
+
+- Price & tax master with versions and CSV upload; one calculation engine (GST, discounts,
+  round-off).
+- Billing entities (GSTINs); payments by cash, card, UPI, bank and EMI DO with Accounts
+  verification; daily prepaid records on an append-only ledger.
+- Bills with discount approval → fully paid, numbered B2C invoices with PDF; quote
+  conversion.
+- Packages and the session ledger (booking, clinician sign-off, delivered value).
+- Cancel-and-reissue, refunds of unused money, reversals, Accounts review.
+- Bank reconciliation, cash drawer close, period lock, money reports and invoice export.
+- Cross-GSTIN transfers, legacy prepaid import, reviewed merge of duplicates holding
+  money, WhatsApp invoice delivery, ledger health check.
+- Leads holding money can no longer be deleted or auto-merged.
+
+**After deploy:** `BACKFILL_APPLY=1 npm run backfill:capabilities` (customised roles get the
+new capabilities), then create the billing entities and point every branch at one before
+anyone takes money.
+
+---
+
 ## 2026-11-26 — Rep Slack channels get every lead alert; WhatsApp unread fix + filter
 
 Merge `45c8b08` (commits `1668056`, `0f11e58`). No migration, no settings keys. Docs:

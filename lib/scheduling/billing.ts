@@ -15,6 +15,7 @@ import { writeAudit } from "@/lib/audit";
 import { logger } from "@/lib/logger";
 import { refundRazorpayPayment } from "@/lib/providers/razorpay";
 import type { Actor } from "@/lib/scheduling/booking";
+import { releaseForAppointment } from "@/lib/billing/packages";
 
 const HOUR_MS = 3_600_000;
 
@@ -52,7 +53,13 @@ export async function billingAfterStatus(input: {
 }): Promise<void> {
   try {
     if (input.to === "completed") await recordSession(input.appointmentId);
-    else if (input.to === "no_show" || input.to === "cancelled") await creditDeposit(input.appointmentId, input.to, input.cancelledBy ?? null, input.actor);
+    else if (input.to === "no_show" || input.to === "cancelled") {
+      await creditDeposit(input.appointmentId, input.to, input.cancelledBy ?? null, input.actor);
+      // §3.4 PKG08: a missed or cancelled visit gives its package session back — no use,
+      // no revenue. (Even if this fails, the ledger stops counting a reservation on a
+      // dead appointment.)
+      await releaseForAppointment(input.appointmentId, input.to, input.actor);
+    }
   } catch (err) {
     logger.error(`billingAfterStatus failed for appointment ${input.appointmentId}: ${String(err)}`);
   }

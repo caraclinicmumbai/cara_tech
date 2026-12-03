@@ -10,6 +10,7 @@
 import { prisma } from "@/lib/prisma";
 import { logger } from "@/lib/logger";
 import { SCHEDULING_TOGGLE_DEFAULTS, SCHEDULING_NUMBER_DEFAULTS } from "@/lib/scheduling/toggles";
+import { BILLING_SETTING_DEFAULTS } from "@/lib/billing/settings";
 
 /// Allow a quote to be marked Converted without an invoice behind it.
 ///
@@ -31,6 +32,8 @@ const DEFAULTS: Record<string, unknown> = {
   // Appointments & scheduling (§3.2) — declared alongside their labels.
   ...SCHEDULING_TOGGLE_DEFAULTS,
   ...SCHEDULING_NUMBER_DEFAULTS,
+  // Billing (§3.4) — lib/billing/settings.ts.
+  ...BILLING_SETTING_DEFAULTS,
 };
 
 // Settings are read on hot paths (every quote transition), change rarely, and are

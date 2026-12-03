@@ -43,6 +43,7 @@ import { dateColumn, istDateKey, istInstant, weekdayOfKey, MINUTE_MS } from "@/l
 import type { SlotResult } from "@/lib/scheduling/engine";
 import { crmAfterStatus, matchingQuoteId } from "@/lib/scheduling/crm";
 import { billingAfterStatus } from "@/lib/scheduling/billing";
+import { moveReservations } from "@/lib/billing/packages";
 import { handoffsAfterMove, handoffsAfterStatus } from "@/lib/scheduling/handoffs";
 import {
   canTransition,
@@ -547,6 +548,12 @@ export async function rescheduleAppointment(id: string, input: RescheduleInput, 
     await remindersAfter("moved", outcome.id, id);
     await seriesAfter({ kind: "moved", oldId: id, newId: outcome.id }, actor);
     await handoffsAfterMove(id);
+    // §3.4 PKG06: a held package session moves with the appointment — still ONE session.
+    try {
+      await moveReservations(id, outcome.id, actor);
+    } catch (err) {
+      logger.error(`Package reservation not moved from ${id} to ${outcome.id}: ${String(err)}`);
+    }
     return { ok: true, appointmentId: outcome.id, warnings: outcome.result.issues };
   } catch (err) {
     logger.error(`rescheduleAppointment failed: ${String(err)}`);
