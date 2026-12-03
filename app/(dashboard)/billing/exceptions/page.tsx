@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { formatIst } from "@/lib/datetime";
 import { openExceptions } from "@/lib/billing/reversals";
 import { ExceptionResolve } from "@/components/billing/ExceptionResolve";
+import { TakeException } from "@/components/billing/TakeException";
 
 export const dynamic = "force-dynamic";
 
@@ -13,16 +14,27 @@ export const dynamic = "force-dynamic";
 // was already spent) to resolve. Route-guarded to billing.exception.resolve.
 
 const inr = (v: string | number) => `₹${Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const KIND: Record<string, string> = { replacement_residual: "Replacement residual", reversal_after_use: "Reversal of spent money" };
+const KIND: Record<string, string> = {
+  replacement_residual: "Replacement residual",
+  reversal_after_use: "Reversal of spent money",
+  settlement_difference: "Settlement difference",
+  unidentified_deposit: "Unidentified deposit",
+};
+
+function waitedDays(iso: string): number {
+  return Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000));
+}
 
 export default async function AccountsReviewPage() {
-  await requireCapability("billing.exception.resolve");
+  const user = await requireCapability("billing.exception.resolve");
   const [exceptions, cancellations, refunds] = await Promise.all([
     openExceptions(),
     prisma.invoiceCorrection.findMany({ where: { status: "requested" }, orderBy: { requestedAt: "asc" }, include: { invoice: { select: { id: true, number: true, grandTotal: true, lead: { select: { name: true } } } } } }),
     prisma.refundRequest.findMany({ where: { status: { in: ["requested", "approved", "processing"] } }, orderBy: { requestedAt: "asc" } }),
   ]);
   const refundLeads = await prisma.lead.findMany({ where: { id: { in: refunds.map((r) => r.leadId) } }, select: { id: true, name: true } });
+  const owners = await prisma.user.findMany({ where: { id: { in: exceptions.map((e) => e.assignedToId).filter((x): x is string => !!x) } }, select: { id: true, name: true, email: true } });
+  const ownerName = (id: string | null) => owners.find((o) => o.id === id)?.name ?? owners.find((o) => o.id === id)?.email ?? null;
   const open = exceptions.filter((e) => e.status === "open");
   const resolved = exceptions.filter((e) => e.status !== "open").slice(0, 20);
 
@@ -31,7 +43,14 @@ export default async function AccountsReviewPage() {
       <div className="space-y-1">
         <div className="cara-eyebrow">Billing</div>
         <h1 className="cara-title">Accounts review</h1>
-        <p className="cara-note">Corrections, refunds and money exceptions waiting for Accounts. Nothing here edits an issued invoice or creates a refund of one.</p>
+        <p className="cara-note">
+          Corrections, refunds and money exceptions waiting for Accounts. Nothing here edits an issued invoice or creates a refund of one.
+          Bank deposits are matched under{" "}
+          <Link href="/billing/reconcile" className="underline">
+            Bank reconciliation
+          </Link>
+          .
+        </p>
       </div>
 
       <div className="cara-card space-y-3 p-5">
@@ -77,7 +96,14 @@ export default async function AccountsReviewPage() {
                   </Link>
                 </>
               )}
-              <span className="cara-note"> · {formatIst(e.createdAt)}</span>
+              <span className="cara-note"> · {formatIst(e.createdAt)} · waiting {waitedDays(e.createdAt)}d</span>
+              <span className="cara-note"> · {ownerName(e.assignedToId) ? `with ${ownerName(e.assignedToId)}` : "nobody on it yet"}</span>
+              {e.assignedToId !== user.id && (
+                <>
+                  {" "}
+                  <TakeException id={e.id} />
+                </>
+              )}
             </div>
             <div className="cara-note">{e.summary}</div>
             <ExceptionResolve id={e.id} />

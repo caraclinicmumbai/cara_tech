@@ -100,7 +100,7 @@ INV11, PAY10, PAY11, PAY12, PC06, ENO09; T14, T29, T32, T33, C02–C10.
 - Unused-advance refunds per source portion with independent approval, provider-outcome
   tracking, holds while unknown.
 
-### Phase 6 — Reconciliation, cash close, exceptions, reports
+### Phase 6 — Reconciliation, cash close, exceptions, reports ✅ built on `dev`
 PAY13, PAY14, PAY15, ENO10, INV12 export; T30, T31, D01, D07, report definitions.
 - Bank/provider/lender settlement matching (fees separate), cash shift close with
   variance, "Needs checking" queue with owners, the report set.
@@ -134,6 +134,8 @@ PKG12, PC08, ENO08, ENO19, ENO20, NFR01–06; D06, X09, X18–X22.
 | D18 | Bookings vs failed hooks | A booking counts only while its appointment is live, so a failed cancel/reschedule hook frees the session rather than double-holding it. | PKG06, G05. |
 | D19 | Where a cancelled invoice's money goes | A separate, source-traced restricted hold (`ReplacementFunding`), never back into the prepaid ledger — so "no spendable reload" is structural. Lower replacement → residual as an Accounts exception. | INV11, C04, G04. |
 | D20 | Who approves | Cancellations: Accounts (never the requester). Refunds: Sales Head or Accounts approve, Accounts executes. Reversals: Accounts. | ENO03; the PRD has no separate Finance role yet. |
+| D21 | Late entries in a closed period | Keep the original date (grouping, history); post on today's date (`postedDate`). Locks move forward only. | G07, PC02, "closed periods retain current permitted posting with the original received date stored separately". |
+| D22 | Settlement gaps | Patients paid − documented fee − deposit ≠ 0 → Accounts exception; the patient never owes it. | PAY13, T30. |
 
 ## Decisions only CARA can make (needed before go-live, not before building)
 

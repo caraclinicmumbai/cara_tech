@@ -59,6 +59,8 @@ export function RefundsPanel(props: {
   entities: { id: string; code: string; prepaid: { recordId: string; date: string; available: string }[]; direct: { portionId: string; label: string; available: string }[] }[];
   refunds: RefundRow[];
   patientName: string;
+  branches: { id: string; name: string }[];
+  defaultBranchId: string | null;
   canRequest: boolean;
   canApprove: boolean;
   canExecute: boolean;
@@ -71,6 +73,7 @@ export function RefundsPanel(props: {
   const [benef, setBenef] = useState(props.patientName);
   const [detail, setDetail] = useState("");
   const [reason, setReason] = useState("");
+  const [branchId, setBranchId] = useState(props.defaultBranchId ?? props.branches[0]?.id ?? "");
   const [opKey, setOpKey] = useState(newKey);
   const ent = props.entities.find((e) => e.id === entityId);
   const total = Object.values(amounts).reduce((s, v) => s + (Number(v) || 0), 0);
@@ -124,6 +127,15 @@ export function RefundsPanel(props: {
             </select>
             <input className="cara-input w-56!" placeholder="Paid to (name)" value={benef} onChange={(e) => setBenef(e.target.value)} />
             {method !== "cash" && <input className="cara-input w-64!" placeholder="Account / UPI / card (verified)" value={detail} onChange={(e) => setDetail(e.target.value)} />}
+            {method === "cash" && (
+              <select className="cara-select w-52!" value={branchId} onChange={(e) => setBranchId(e.target.value)} title="Whose cash drawer pays it">
+                {props.branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    Paid from {b.name}
+                  </option>
+                ))}
+              </select>
+            )}
             <input className="cara-input w-72!" placeholder="Reason (required)" value={reason} onChange={(e) => setReason(e.target.value)} />
           </div>
           <button
@@ -140,6 +152,7 @@ export function RefundsPanel(props: {
                     beneficiaryName: benef,
                     beneficiaryDetail: detail,
                     reason,
+                    branchId: method === "cash" ? branchId : null,
                     choices: Object.entries(amounts)
                       .filter(([, v]) => Number(v) > 0)
                       .map(([k, amount]) => (k.startsWith("p:") ? { kind: "prepaid" as const, recordId: k.slice(2), amount } : { kind: "direct" as const, portionId: k.slice(2), amount })),

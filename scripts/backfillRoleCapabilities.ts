@@ -79,6 +79,11 @@ const NEW_CAPABILITIES: Capability[] = [
   "billing.refund.approve",
   "billing.refund.execute",
   "billing.exception.resolve",
+  "billing.reconcile",
+  "billing.cash",
+  "billing.cash.review",
+  "billing.period",
+  "billing.reports",
 ];
 
 /// Every capability that now gates a top-level route. A customised role missing one of

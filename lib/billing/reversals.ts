@@ -113,6 +113,7 @@ export async function openExceptions() {
     resolution: r.resolution,
     leadId: r.leadId,
     patientName: leads.find((l) => l.id === r.leadId)?.name ?? null,
+    assignedToId: r.assignedToId,
     createdAt: r.createdAt.toISOString(),
     resolvedAt: r.resolvedAt?.toISOString() ?? null,
   }));
@@ -127,4 +128,34 @@ export async function resolveException(input: { id: string; resolution: string; 
   const res = await prisma.accountsException.updateMany({ where: { id: ex.id, status: "open" }, data: { status: "resolved", resolution: input.resolution.trim(), resolvedById: input.actor.id ?? null, resolvedAt: new Date() } });
   if (res.count === 0) throw new BillingError("Already resolved");
   await writeAudit({ actorId: input.actor.id, actorEmail: input.actor.email, action: "billing.exception.resolve", entityType: "lead", entityId: ex.leadId, reason: input.resolution.trim(), meta: { exceptionId: ex.id, kind: ex.kind } });
+}
+
+/// Money in the bank that nobody can attribute yet (PAY15). It goes on the list with its
+/// reference — it is NOT credited to anyone. Once someone verifies the sender, they record
+/// the patient's bank transfer with the same reference (Accounts verifies it as usual) and
+/// resolve this item.
+export async function recordUnidentifiedDeposit(input: { amount: string; bankDate: string; bankReference: string; note?: string | null; actor: Actor }): Promise<string> {
+  const amount = money(input.amount);
+  if (!input.bankReference?.trim()) throw new BillingError("Enter the bank statement reference");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.bankDate ?? "")) throw new BillingError("Enter the bank date");
+  const ex = await prisma.accountsException.create({
+    data: {
+      kind: "unidentified_deposit",
+      amount,
+      refType: "bank",
+      refId: input.bankReference.trim(),
+      summary: `₹${amount.toFixed(2)} received ${input.bankDate}, reference ${input.bankReference.trim()} — sender not identified.${input.note?.trim() ? ` ${input.note.trim()}` : ""} Don't guess the patient: verify the sender, then record their bank transfer with this reference.`,
+      assignedToId: input.actor.id ?? null,
+    },
+  });
+  await writeAudit({ actorId: input.actor.id, actorEmail: input.actor.email, action: "billing.exception.unidentified", entityType: "exception", entityId: ex.id, newValue: `${amount.toFixed(2)} ${input.bankReference.trim()}` });
+  return ex.id;
+}
+
+/// Take ownership of an exception (PAY15 "responsible staff member").
+export async function assignException(input: { id: string; actor: Actor }): Promise<void> {
+  if (!input.actor.id) throw new BillingError("Sign in to take this");
+  const res = await prisma.accountsException.updateMany({ where: { id: input.id, status: "open" }, data: { assignedToId: input.actor.id } });
+  if (res.count === 0) throw new BillingError("That item is already resolved");
+  await writeAudit({ actorId: input.actor.id, actorEmail: input.actor.email, action: "billing.exception.assign", entityType: "exception", entityId: input.id });
 }

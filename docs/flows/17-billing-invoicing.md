@@ -450,3 +450,79 @@ managed.
 - The older appointment-deposit refunds (`PatientCredit`, Razorpay) are a separate,
   existing flow and unchanged (ENO09 routes are not merged into this one).
 - Cash refunds don't yet feed a cash-drawer close (Phase 6).
+
+## Phase 6 — Reconciliation, cash close, periods and reports (built, `dev`)
+
+### Trigger
+
+- A card batch or an EMI lender deposit lands in the bank → Accounts, **Bank
+  reconciliation** (`/billing/reconcile`).
+- Start / end of the desk's day → **Cash drawer** (`/billing/cash`).
+- Month end → close the period (Bank reconciliation page, `billing.period`).
+- Management and Accounts read **Money reports** (`/billing/reports`) and export invoices.
+
+### Step by step
+
+1. **Confirmation ≠ settlement** (PAY13). A Successful POS or verified EMI DO already paid
+   the patient's bill. When the money reaches the bank, Accounts ticks the payments the
+   deposit covers, enters the bank value date, statement reference, amount deposited and
+   the provider's fee. Patients paid − fee = deposit → balanced. The match closes those
+   receivables (each payment can be settled once — unique per payment) and changes nothing
+   else: not the payment's date or amount, not prepaid, no new payment (T30, D01, D07).
+   A gap the fee doesn't explain becomes an Accounts exception — never a patient debt.
+2. **Overdue settlements**: the list marks a card payment not deposited by the next day,
+   an EMI not settled within 7 days, as overdue.
+3. **Unidentified deposits** (PAY15): money nobody can attribute goes on the checking list
+   with its reference — credited to no one — until the sender is verified and their bank
+   transfer recorded. Exceptions can be taken ("take it") so each has an owner.
+4. **Cash drawer** (PAY14): one open drawer per branch. Expected cash = opening float +
+   float added + cash payments confirmed at that branch during the shift − cash refunds
+   paid from it − moved to the safe − deposited − handed over. Paying a bill from prepaid
+   adds no cash. Closing with a count that doesn't match needs a note; the variance is
+   recorded as it is (payments are never edited) and reviewed by someone other than the
+   closer (T31, UC P03). Cash refunds name the branch whose drawer pays them.
+5. **Period lock** (G07): close an entity's books through a past date — forward only,
+   never reopened. A payment dated in a closed period (e.g. a transfer verified late)
+   keeps its real date for grouping and history but is **posted** today
+   (`PaymentSource.postedDate`); the collections report counts how many were posted late.
+6. **Money reports** (ENO10): collections by original payment date (in the bank / card
+   awaiting deposit / lender receivable, by mode and branch); invoices and GST issued in
+   the range, cancellations separately and net sales excluding them once, rate-wise
+   summary; prepaid held now; treatment delivered in the range vs still to deliver;
+   clearing (deposits matched, fees, what's still waiting); refunds, reversals and open
+   exceptions; quoted vs billed. **Export invoices (CSV)** gives Accounts every invoice
+   issued or cancelled in the range with taxes and how it was paid (audited; formula
+   characters neutralised).
+
+### Key files
+
+| File | Role |
+|---|---|
+| `lib/billing/reconcile.ts` | `matchSettlement`, `pendingSettlements` (overdue), `recentMatches` |
+| `lib/billing/cash.ts` | Shifts: open, movements, expected figures, close, review |
+| `lib/billing/period.ts` | `lockPeriod` (forward only), `postingDate` |
+| `lib/billing/reports.ts` | `billingReport`, `invoiceExportRows` |
+| `lib/billing/reversals.ts` | + unidentified deposits, exception ownership |
+| `app/(dashboard)/billing/reconcile`, `cash`, `reports`, `app/api/billing/export` | Screens, actions, CSV |
+| `prisma/migrations/20261204120000_billing_reconcile_cash` | Settlement matches, cash shifts, period lock, posted date |
+
+### Configuration
+
+| Capability | Default roles |
+|---|---|
+| `billing.reconcile` | accounts |
+| `billing.cash` | front desk, branch manager, accounts |
+| `billing.cash.review` | branch manager, accounts |
+| `billing.period` | accounts |
+| `billing.reports` | branch manager, sales head, accounts |
+
+### Limitations
+
+- No bank-statement import: deposits are matched by hand from the statement.
+- The export is a download — no push to an accounting system, so no acknowledgement or
+  retry beyond downloading again.
+- Expected settlement dates are rules of thumb (POS next day, EMI 7 days), not per
+  provider.
+- The period lock affects posting dates of payments; invoices are always issued "now",
+  and cancellations post on their approval date. No separate GST-return period is modelled.
+- Reports are on-screen for a chosen range; no scheduled delivery yet.

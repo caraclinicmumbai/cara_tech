@@ -23,6 +23,7 @@ import { BillingError } from "@/lib/billing/errors";
 import { entityForBranch } from "@/lib/billing/entities";
 import { creditAdvance, recordBalances, type Actor, type Balance } from "@/lib/billing/ledger";
 import { directLeft } from "@/lib/billing/directFunds";
+import { postingDate } from "@/lib/billing/period";
 
 const D = Prisma.Decimal;
 type Tx = Prisma.TransactionClient;
@@ -109,7 +110,10 @@ async function confirmInTx(
     },
   });
   if (claimed.count === 0) return false;
-  const s = await tx.paymentSource.findUniqueOrThrow({ where: { id: sourceId } });
+  let s = await tx.paymentSource.findUniqueOrThrow({ where: { id: sourceId } });
+  // G07: a payment dated in a closed period keeps its date but posts in the open one.
+  const ent = await tx.billingEntity.findUniqueOrThrow({ where: { id: s.entityId }, select: { periodLockedThrough: true } });
+  s = await tx.paymentSource.update({ where: { id: s.id }, data: { postedDate: postingDate(s.businessDate, ent.periodLockedThrough) } });
   if (s.purpose === "advance") await creditAdvance(tx, s, actor);
   else await tx.fundingPortion.create({ data: { sourceId: s.id, purpose: "direct", amount: s.amount } });
   return true;

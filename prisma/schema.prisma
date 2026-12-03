@@ -2473,6 +2473,9 @@ model BillingEntity {
   /// Rule 46 caps an invoice number at 16 characters, so the entity code can't be the
   /// series. Required before this entity can issue an invoice.
   invoicePrefix String? @unique
+  /// Accounting is closed up to and including this IST date (G07). Nothing is rewritten in
+  /// a closed period: a late entry keeps its original date but is POSTED in the current one.
+  periodLockedThrough DateTime? @db.Date
   legalName    String
   gstin        String   @unique
   /// GST state code (first two digits of the GSTIN), e.g. "27" Maharashtra.
@@ -2618,6 +2621,9 @@ model PaymentSource {
   settlementStatus       String             @default("not_applicable")
   expectedSettlementDate DateTime?          @db.Date
   settledAt              DateTime?
+  /// The accounting date it's posted in — its own date, or the first open day when that
+  /// falls in a closed period (G07). Null = same as businessDate.
+  postedDate             DateTime?          @db.Date
   idempotencyKey         String             @unique
 
   portions FundingPortion[]
@@ -3168,6 +3174,8 @@ model RefundRequest {
   reason            String
   /// requested | approved | processing | succeeded | failed | rejected | cancelled
   status            String             @default("requested")
+  /// For a cash refund: the branch whose drawer pays it (cash close, PAY14).
+  branchId          String?
   /// The BillingHold reserving the prepaid part (if any).
   holdOperationKey  String?            @unique
   operationKey      String             @unique
@@ -3250,10 +3258,88 @@ model AccountsException {
   summary      String
   /// open | resolved
   status       String    @default("open")
+  /// The person working it (PAY15 "responsible staff member").
+  assignedToId String?
   resolution   String?
   resolvedById String?
   resolvedAt   DateTime?
   createdAt    DateTime  @default(now())
 
   @@index([status, createdAt])
+}
+
+/// A bank deposit matched to the payments it settles (§3.4 PAY13, PAY16). Settling is not
+/// another patient payment: it closes receivables that were already confirmed — a POS
+/// batch, an EMI lender's disbursement. gross = what the patients paid; fee = what the
+/// provider kept; net = what reached the bank. Any unexplained gap is an Accounts
+/// exception, never a patient debt (T30).
+model SettlementMatch {
+  id            String   @id @default(cuid())
+  entityId      String
+  /// The bank's value date — the settlement date, NOT the payment date.
+  bankDate      DateTime @db.Date
+  bankReference String
+  gross         Decimal  @db.Decimal(14, 2)
+  fee           Decimal  @db.Decimal(14, 2)
+  net           Decimal  @db.Decimal(14, 2)
+  /// gross − fee − net; non-zero raises an exception.
+  unexplained   Decimal  @db.Decimal(14, 2)
+  note          String?
+  operationKey  String   @unique
+  matchedById   String?
+  createdAt     DateTime @default(now())
+
+  lines SettlementLine[]
+
+  @@index([entityId, bankDate])
+}
+
+model SettlementLine {
+  id       String          @id @default(cuid())
+  matchId  String
+  match    SettlementMatch @relation(fields: [matchId], references: [id], onDelete: Restrict)
+  /// Each payment settles exactly once.
+  sourceId String          @unique
+  amount   Decimal         @db.Decimal(14, 2)
+}
+
+/// One cash drawer session at a branch (§3.4 PAY14). Expected cash is computed from the
+/// records — opening float + cash collected + additions − cash refunds − drops, deposits
+/// and handovers — and compared with what was counted. The variance is recorded and
+/// reviewed by someone else; original payments are never edited to make it balance.
+model CashShift {
+  id            String    @id @default(cuid())
+  branchId      String
+  openingFloat  Decimal   @db.Decimal(14, 2)
+  openedById    String?
+  openedAt      DateTime  @default(now())
+  /// open | closed | reviewed
+  status        String    @default("open")
+  closedById    String?
+  closedAt      DateTime?
+  expectedCash  Decimal?  @db.Decimal(14, 2)
+  countedCash   Decimal?  @db.Decimal(14, 2)
+  variance      Decimal?  @db.Decimal(14, 2)
+  closeNote     String?
+  reviewedById  String?
+  reviewedAt    DateTime?
+  reviewNote    String?
+
+  movements CashMovement[]
+
+  @@index([branchId, status])
+}
+
+model CashMovement {
+  id        String    @id @default(cuid())
+  shiftId   String
+  shift     CashShift @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  /// safe_drop | bank_deposit | handover | float_add
+  kind      String
+  amount    Decimal   @db.Decimal(14, 2)
+  note      String?
+  byId      String?
+  createdAt DateTime  @default(now())
+
+  @@index([shiftId])
 }

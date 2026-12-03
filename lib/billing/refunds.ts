@@ -42,6 +42,8 @@ export async function requestRefund(input: {
   beneficiaryName: string;
   beneficiaryDetail?: string | null;
   reason: string;
+  /// Cash refunds: the branch whose drawer pays it out (cash close).
+  branchId?: string | null;
   actor: Actor;
 }): Promise<{ refundId: string; created: boolean }> {
   const prior = await prisma.refundRequest.findUnique({ where: { operationKey: input.operationKey }, select: { id: true } });
@@ -50,6 +52,7 @@ export async function requestRefund(input: {
   if (!input.beneficiaryName?.trim()) throw new BillingError("Who receives the refund?");
   if (input.method !== "cash" && !input.beneficiaryDetail?.trim()) throw new BillingError("Enter the account / UPI / card the refund goes to");
   if (!input.reason?.trim()) throw new BillingError("Say why the money is being refunded");
+  if (input.method === "cash" && !input.branchId) throw new BillingError("Say which branch's cash drawer pays this refund");
   const choices = input.choices.map((c) => ({ ...c, amount: money(c.amount) }));
   if (choices.length === 0) throw new BillingError("Choose which unused money to refund");
 
@@ -93,6 +96,7 @@ export async function requestRefund(input: {
           reason: input.reason.trim(),
           holdOperationKey: holdKey,
           operationKey: input.operationKey,
+          branchId: input.method === "cash" ? input.branchId : null,
           requestedById: input.actor.id ?? null,
           allocations: { create: choices.map((c) => ({ kind: c.kind, recordId: c.recordId ?? null, portionId: c.portionId ?? null, amount: c.amount })) },
         },

@@ -288,6 +288,8 @@ export default async function PatientMoneyPage({ params }: { params: Promise<{ l
           <RefundsPanel
             leadId={leadId}
             patientName={money.name}
+            branches={branches.filter((b) => b.billingEntity?.active).map((b) => ({ id: b.id, name: b.name }))}
+            defaultBranchId={me?.branchId ?? null}
             entities={refundable}
             refunds={refundRows}
             canRequest={can(user.role, "billing.refund.request")}

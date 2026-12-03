@@ -45,7 +45,7 @@ export async function createReplacementAction(invoiceId: string, correctionId: s
 
 // ── Refunds of unused money (PAY10, PAY11) ──
 
-export async function requestRefundAction(leadId: string, input: { operationKey: string; entityId: string; choices: RefundChoice[]; method: string; beneficiaryName: string; beneficiaryDetail: string; reason: string }) {
+export async function requestRefundAction(leadId: string, input: { operationKey: string; entityId: string; choices: RefundChoice[]; method: string; beneficiaryName: string; beneficiaryDetail: string; reason: string; branchId: string | null }) {
   return run("billing.refund.request", `refundRequest ${leadId}`, [`/billing/patients/${leadId}`], (a) => requestRefund({ ...input, leadId, actor: a }), "Refund requested — the amount is reserved until it's decided");
 }
 

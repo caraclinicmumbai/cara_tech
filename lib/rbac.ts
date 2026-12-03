@@ -197,6 +197,16 @@ export const CAPABILITIES = [
   "billing.refund.approve",
   "billing.refund.execute",
   "billing.exception.resolve",
+  // Reconciliation, cash and reporting (§3.4 PAY13–PAY16, G07, ENO10). `reconcile` =
+  // match bank deposits to card/EMI payments and record unidentified money. `cash` = run a
+  // branch cash drawer (open, record drops/deposits, close with the count). `cash.review`
+  // = review a closed drawer and its variance — never one you closed. `period` = close an
+  // accounting period (forward only). `reports` = the billing money reports and export.
+  "billing.reconcile",
+  "billing.cash",
+  "billing.cash.review",
+  "billing.period",
+  "billing.reports",
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -337,6 +347,11 @@ export const CAPABILITY_GROUPS: {
       { key: "billing.refund.approve", label: "Approve a refund (not your own)" },
       { key: "billing.refund.execute", label: "Pay out / record refund outcomes" },
       { key: "billing.exception.resolve", label: "Resolve Accounts exceptions" },
+      { key: "billing.reconcile", label: "Match bank deposits (reconciliation)" },
+      { key: "billing.cash", label: "Run a cash drawer (open / close)" },
+      { key: "billing.cash.review", label: "Review cash drawer variances" },
+      { key: "billing.period", label: "Close accounting periods" },
+      { key: "billing.reports", label: "Billing reports & export" },
     ],
   },
 ];
@@ -374,6 +389,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "billing.package.view",
     "billing.package.manage",
     "billing.refund.request",
+    "billing.cash",
   ],
   telecaller: [
     "leads.view",
@@ -499,6 +515,9 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "billing.package.approve",
     "billing.invoice.cancel.request",
     "billing.refund.request",
+    "billing.cash",
+    "billing.cash.review",
+    "billing.reports",
   ],
   sales_head: [
     "leads.view",
@@ -548,6 +567,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "billing.package.view",
     "billing.package.approve",
     "billing.refund.approve",
+    "billing.reports",
   ],
 
   // ── The post-sales / clinical roles (§post-sales). Note what is ABSENT from all
@@ -600,6 +620,11 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "billing.refund.approve",
     "billing.refund.execute",
     "billing.exception.resolve",
+    "billing.reconcile",
+    "billing.cash",
+    "billing.cash.review",
+    "billing.period",
+    "billing.reports",
   ],
 };
 
@@ -706,6 +731,9 @@ export function routeCapability(pathname: string): Capability | null {
   if (pathname.startsWith("/billing/packages")) return "billing.master";
   if (pathname.startsWith("/billing/patient-packages")) return "billing.package.view";
   if (pathname.startsWith("/billing/exceptions")) return "billing.exception.resolve";
+  if (pathname.startsWith("/billing/reconcile")) return "billing.reconcile";
+  if (pathname.startsWith("/billing/cash")) return "billing.cash";
+  if (pathname.startsWith("/billing/reports")) return "billing.reports";
   if (pathname.startsWith("/billing")) return "billing.prepaid.view";
   return null;
 }
