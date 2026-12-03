@@ -156,7 +156,7 @@ export async function placeHold(input: {
   leadId: string;
   entityId: string;
   currency?: string;
-  purpose: "invoice" | "refund" | "dispute" | "check";
+  purpose: "invoice" | "refund" | "dispute" | "check" | "transfer";
   refType?: string | null;
   refId?: string | null;
   selections: HoldSelection[];
@@ -264,6 +264,46 @@ async function activeHoldByPortion(tx: Tx, holdId: string): Promise<{ recordId: 
   return [...m.entries()].map(([portionId, v]) => ({ portionId, ...v })).filter((x) => x.amount.greaterThan(0));
 }
 
+/// Close a hold INSIDE the caller's transaction, so the close and whatever it pays for
+/// commit together. Returns the per-portion amounts it closed (empty = already closed the
+/// same way — a replay).
+export async function closeHoldInTx(
+  tx: Tx,
+  operationKey: string,
+  kind: "release" | "redeem" | "refund",
+  extra: { refType?: string | null; refId?: string | null; reason?: string | null },
+  actor: Actor,
+): Promise<{ recordId: string; portionId: string; amount: Dec }[]> {
+  const hold = await tx.billingHold.findUnique({ where: { operationKey } });
+  if (!hold) throw new BillingError("No such reservation");
+  await tx.$queryRaw`SELECT id FROM "BillingHold" WHERE id = ${hold.id} FOR UPDATE`;
+  const fresh = await tx.billingHold.findUniqueOrThrow({ where: { id: hold.id } });
+  if (fresh.status !== "active") {
+    // Replay of the same close is a no-op; the opposite close is a conflict.
+    if ((kind === "release" && fresh.status === "released") || (kind !== "release" && fresh.status === "consumed")) return [];
+    throw new BillingError(`That reservation was already ${fresh.status}`);
+  }
+  const parts = await activeHoldByPortion(tx, hold.id);
+  await lockRecords(tx, parts.map((p) => p.recordId));
+  for (const p of parts) {
+    await tx.ledgerEntry.create({
+      data: {
+        recordId: p.recordId,
+        portionId: p.portionId,
+        kind,
+        amount: p.amount,
+        holdId: hold.id,
+        refType: extra.refType ?? hold.refType,
+        refId: extra.refId ?? hold.refId,
+        reason: extra.reason ?? null,
+        createdById: actor.id ?? null,
+      },
+    });
+  }
+  await tx.billingHold.update({ where: { id: hold.id }, data: { status: kind === "release" ? "released" : "consumed", closedAt: new Date() } });
+  return parts;
+}
+
 async function closeHold(
   operationKey: string,
   kind: "release" | "redeem" | "refund",
@@ -272,34 +312,7 @@ async function closeHold(
 ): Promise<{ changed: boolean }> {
   const hold = await prisma.billingHold.findUnique({ where: { operationKey } });
   if (!hold) throw new BillingError("No such reservation");
-  const changed = await prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM "BillingHold" WHERE id = ${hold.id} FOR UPDATE`;
-    const fresh = await tx.billingHold.findUniqueOrThrow({ where: { id: hold.id } });
-    if (fresh.status !== "active") {
-      // Replay of the same close is a no-op; the opposite close is a conflict.
-      if ((kind === "release" && fresh.status === "released") || (kind !== "release" && fresh.status === "consumed")) return false;
-      throw new BillingError(`That reservation was already ${fresh.status}`);
-    }
-    const parts = await activeHoldByPortion(tx, hold.id);
-    await lockRecords(tx, parts.map((p) => p.recordId));
-    for (const p of parts) {
-      await tx.ledgerEntry.create({
-        data: {
-          recordId: p.recordId,
-          portionId: p.portionId,
-          kind,
-          amount: p.amount,
-          holdId: hold.id,
-          refType: extra.refType ?? hold.refType,
-          refId: extra.refId ?? hold.refId,
-          reason: extra.reason ?? null,
-          createdById: actor.id ?? null,
-        },
-      });
-    }
-    await tx.billingHold.update({ where: { id: hold.id }, data: { status: kind === "release" ? "released" : "consumed", closedAt: new Date() } });
-    return true;
-  });
+  const changed = await prisma.$transaction(async (tx) => (await closeHoldInTx(tx, operationKey, kind, extra, actor)).length > 0);
   if (changed) {
     await writeAudit({
       actorId: actor.id,

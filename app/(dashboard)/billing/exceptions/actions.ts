@@ -11,6 +11,9 @@ import { BillingError } from "@/lib/billing/errors";
 import { requestCancellation, decideCancellation, createReplacementBill } from "@/lib/billing/corrections";
 import { requestRefund, decideRefund, recordRefundOutcome, cancelRefund, type RefundChoice } from "@/lib/billing/refunds";
 import { reversePayment, reclassifyToPrepaid, resolveException } from "@/lib/billing/reversals";
+import { requestTransfer, approveTransfer, rejectTransfer, executeTransfer } from "@/lib/billing/transfers";
+import { reviewMoneyMerge } from "@/lib/billing/merge";
+import { sendInvoice } from "@/lib/billing/delivery";
 
 type Result = { ok: boolean; error?: string; info?: string };
 const actorOf = (u: { id?: string; email?: string | null }) => ({ id: u.id ?? null, email: u.email ?? null });
@@ -75,4 +78,34 @@ export async function reclassifyAction(leadId: string, portionId: string, amount
 
 export async function resolveExceptionAction(id: string, resolution: string) {
   return run("billing.exception.resolve", `resolve ${id}`, [], (a) => resolveException({ id, resolution: resolution.slice(0, 1000), actor: a }), "Resolved");
+}
+
+// ── Transfers to another GSTIN (PKG12) ──
+
+export async function requestTransferAction(input: Omit<Parameters<typeof requestTransfer>[0], "actor">) {
+  return run("billing.transfer.request", `transferRequest ${input.leadId}`, [`/billing/patients/${input.leadId}`], (a) => requestTransfer({ ...input, reason: input.reason.slice(0, 500), actor: a }), (r) => (r.created ? "Requested — nothing moves until both sides approve" : "Already requested"));
+}
+
+export async function approveTransferAction(leadId: string, input: { id: string; side: "source" | "destination"; arrangementRef: string; note: string }) {
+  return run("billing.transfer.approve", `transferApprove ${input.id}`, [`/billing/patients/${leadId}`], (a) => approveTransfer({ ...input, arrangementRef: input.arrangementRef.slice(0, 200), note: input.note.slice(0, 500), actor: a }), (r) => (r.status === "approved" ? "Approved — Accounts can now carry it out" : "Approved for this side"));
+}
+
+export async function rejectTransferAction(leadId: string, id: string, note: string) {
+  return run("billing.transfer.approve", `transferReject ${id}`, [`/billing/patients/${leadId}`], (a) => rejectTransfer({ id, note: note.slice(0, 500), actor: a }), "Rejected — any reserved money is back");
+}
+
+export async function executeTransferAction(leadId: string, id: string) {
+  return run("billing.transfer.execute", `transferExecute ${id}`, [`/billing/patients/${leadId}`], (a) => executeTransfer({ id, actor: a }), (r) => (r.changed ? "Transferred — the settlement between entities is on Accounts review" : "Already transferred"));
+}
+
+// ── Reviewed merge of a duplicate holding money (ENO08) ──
+
+export async function reviewMergeAction(duplicateId: string, reason: string, attested: boolean) {
+  return run("billing.merge.review", `mergeReview ${duplicateId}`, [`/billing/patients/${duplicateId}`, `/leads/${duplicateId}`], (a) => reviewMoneyMerge({ duplicateId, reason: reason.slice(0, 500), attested, actor: a }), "Money moved to the original record — the duplicate can now be merged from the lead page");
+}
+
+// ── Sending an invoice (INV12) ──
+
+export async function sendInvoiceAction(invoiceId: string, operationKey: string) {
+  return run("billing.invoice.send", `sendInvoice ${invoiceId}`, [`/billing/invoices/${invoiceId}`], (a) => sendInvoice({ invoiceId, operationKey, actor: a }), (r) => (r.status === "sent" ? (r.replay ? "Already sent" : "Sent on WhatsApp") : `Not sent: ${r.error ?? "unknown error"} — it's on Accounts review`));
 }

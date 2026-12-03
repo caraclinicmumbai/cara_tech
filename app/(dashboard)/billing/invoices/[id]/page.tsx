@@ -6,6 +6,8 @@ import { loadInvoice } from "@/lib/billing/bills";
 import { can } from "@/lib/rbac";
 import { correctionsForInvoice } from "@/lib/billing/corrections";
 import { CorrectionPanel } from "@/components/billing/CorrectionPanel";
+import { deliveriesFor } from "@/lib/billing/delivery";
+import { SendInvoice } from "@/components/billing/SendInvoice";
 
 export const dynamic = "force-dynamic";
 
@@ -19,7 +21,7 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
   const { id } = await params;
   const inv = await loadInvoice(id);
   if (!inv) notFound();
-  const corrections = await correctionsForInvoice(inv.id);
+  const [corrections, deliveries] = await Promise.all([correctionsForInvoice(inv.id), deliveriesFor(inv.id)]);
   const s = inv.snapshot;
   const c = s.calc;
   const igst = c.taxProfile === "igst";
@@ -138,6 +140,12 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
           <p className="cara-note">Using prepaid money is not a new payment, and no GST is charged on the act of paying from it.</p>
         </div>
       </div>
+      {(deliveries.length > 0 || (inv.status !== "cancelled" && can(user.role, "billing.invoice.send"))) && (
+        <div className="cara-card space-y-3 p-5">
+          <div className="cara-sec-hd">Sent to the patient</div>
+          <SendInvoice invoiceId={inv.id} phone={s.recipient.phone} deliveries={deliveries} canSend={inv.status !== "cancelled" && can(user.role, "billing.invoice.send")} />
+        </div>
+      )}
       {(corrections.length > 0 || (inv.status === "issued" && can(user.role, "billing.invoice.cancel.request"))) && (
         <div className="cara-card space-y-3 p-5">
           <div className="cara-sec-hd">Correction</div>

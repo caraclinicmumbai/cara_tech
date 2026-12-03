@@ -526,3 +526,102 @@ managed.
 - The period lock affects posting dates of payments; invoices are always issued "now",
   and cancellations post on their approval date. No separate GST-return period is modelled.
 - Reports are on-screen for a chosen range; no scheduled delivery yet.
+
+## Phase 7 — Transfers, legacy import, reviewed merge, invoice delivery, ledger health (built, `dev`)
+
+### Trigger
+
+- A patient's money or package sessions are needed under a different GSTIN (e.g. paid in
+  Mumbai, treated in Bengaluru) → **Transfers to another GSTIN** on the patient's money page.
+- Go-live: prepaid balances from the previous system → `npm run import:legacy-prepaid`.
+- A duplicate lead holds money, so the ordinary merge refuses it → Accounts' **reviewed
+  merge** on the duplicate's money page.
+- An invoice is issued → **Send on WhatsApp** on the invoice page.
+- Any time → **Ledger health** on Accounts review, or `npm run check:ledger`.
+
+### Step by step
+
+1. **Transfer request** (PKG12, D06). Choose money (amounts from that GSTIN's prepaid
+   records) or sessions (N free units of one package item), the destination GSTIN and the
+   reason. Money is **reserved** at once (a `transfer` hold) so it can't be spent while
+   under review; nothing moves. Sessions are checked as free but not reserved.
+2. **Two approvals**. The source and destination sides each approve — two different
+   people, neither the requester. The second approval must carry the **arrangement
+   reference** (supplier, contract, tax, settlement). Either approver can reject; a
+   rejection releases the reserved money.
+3. **Carry out** (Accounts, once — re-running does nothing). Money: the hold is redeemed
+   at the source; each part becomes a new advance portion of the SAME original payment on
+   a destination record dated with that payment's own date — still one payment, no new
+   collection. Sessions: the units are retired at the source, its undelivered value
+   reduced proportionally, and a new package at the destination is granted those units
+   with that value (deferred value is never counted twice). Either way an **Inter-entity
+   transfer to settle** item appears on Accounts review. The destination record shows
+   the line as "transferred from <GSTIN>" with only the amount that landed.
+4. **Legacy prepaid import** (PC08). CSV: `legacy_id, lead_id (or phone), entity_code,
+   branch_code, payment_date, mode, amount, reference, used_amount, refunded_amount`.
+   Each row becomes a confirmed payment with its original date (basis `legacy_import`),
+   credited in full, then the used and refunded parts are written as ledger movements —
+   so only the true remainder is available (₹20,000 with ₹12,000 used → ₹8,000). Rows
+   are **quarantined**, not guessed, when the patient can't be identified with certainty
+   (no match, or a phone shared by several patients), the entity/branch is unknown, the
+   date is invalid or future, or used + refunded exceeds the amount. Dry run by default;
+   `APPLY=1` writes; `--report out.csv` lists every row's outcome. Each `legacy_id`
+   imports once, so re-running is safe. Rows landing on an existing daily record are
+   flagged for review.
+5. **Reviewed merge** (ENO08, ENO11). On a duplicate holding money, Accounts states how
+   they confirmed it's the same person and ticks the attestation. Every billing record
+   (payments, prepaid records, DOs, bills, invoices, packages, holds, refunds, transfers,
+   exceptions) moves to the original; ledger entries hang off those records, so balances
+   travel intact; issued invoices keep their snapshot. Refused if both patients have a
+   prepaid record for the same GSTIN and date. An alias row remembers the merged id. The
+   ordinary lead merge then goes ahead.
+6. **Sending an invoice** (INV12, ENO20). The PDF from the snapshot goes as a WhatsApp
+   document inside the 24-hour window, or via the approved template in
+   `WHATSAPP_TEMPLATE_INVOICE` outside it. One key per click (a double-click sends once);
+   sending again asks first. A cancelled invoice is never sent. A failure is recorded and
+   listed on Accounts review as **Invoice not delivered**.
+7. **Ledger health** (NFR). Re-derives every balance and lists anything impossible:
+   negative available/held on a prepaid portion, a credit not equal to its portion, a bill
+   payment used beyond what was paid, an invoice whose funding ≠ its total, held
+   replacement money applied twice, package units or deferred value below zero, a
+   transfer that didn't land in full. Active holds older than 30 days are warnings. It
+   changes nothing; `check:ledger` exits 1 on a problem so it can gate a deploy.
+
+### Key files
+
+| File | Role |
+|---|---|
+| `lib/billing/transfers.ts` | `requestTransfer`, `approveTransfer`, `rejectTransfer`, `executeTransfer`, `transfersForLead` |
+| `lib/billing/legacyImport.ts`, `scripts/importLegacyPrepaid.ts` | PC08 import (CSV parse, identify, quarantine, apply) |
+| `lib/billing/merge.ts` | `reviewMoneyMerge`, `survivorOf` |
+| `lib/billing/delivery.ts` | `sendInvoice` (injectable sender), `deliveriesFor` |
+| `lib/billing/invariants.ts`, `scripts/checkLedger.ts` | Ledger health |
+| `lib/billing/ledger.ts` | + `closeHoldInTx` (close a hold inside a caller's transaction) |
+| `components/billing/TransfersPanel.tsx`, `SendInvoice.tsx` | Screens |
+| `prisma/migrations/20261205120000_billing_transfers_merge_delivery` | TransferRequest, LeadMergeAlias, InvoiceDelivery |
+
+### Configuration
+
+| Capability | Default roles |
+|---|---|
+| `billing.transfer.request` | front desk, branch manager, accounts |
+| `billing.transfer.approve` | branch manager, sales head, accounts |
+| `billing.transfer.execute` | accounts |
+| `billing.merge.review` | accounts |
+| `billing.invoice.send` | front desk, branch manager, accounts |
+
+Env: `WHATSAPP_TEMPLATE_INVOICE` (approved document-header template, `{{1}}` = patient
+name) and `WHATSAPP_TEMPLATE_INVOICE_LANG` (default `en`). Without the template, an invoice
+can be sent only inside the 24-hour window.
+
+### Limitations
+
+- Inter-entity settlement is an Accounts item, not automatic (PRD P1).
+- A session transfer doesn't reserve the units while it's reviewed; execution re-checks
+  and refuses if they were used meanwhile.
+- The legacy import is a script, not a screen, and imports advances only (no legacy
+  invoices or packages).
+- No load/concurrency test harness (X18–X22): correctness under concurrency rests on the
+  row locks and unique keys exercised by `check:billing`.
+- Ledger health runs on every Accounts review load; fine at clinic scale, worth caching
+  if volumes grow.

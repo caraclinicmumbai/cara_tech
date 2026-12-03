@@ -11,6 +11,10 @@ import { StartBill } from "@/components/billing/StartBill";
 import { packagesForLead } from "@/lib/billing/packages";
 import { refundableFor, refundsForLead } from "@/lib/billing/refunds";
 import { RefundsPanel, ReversePaymentButton, ReclassifyButton } from "@/components/billing/RefundsPanel";
+import { transfersForLead } from "@/lib/billing/transfers";
+import { unitBalances } from "@/lib/billing/packages";
+import { leadHasMoney } from "@/lib/billing/payments";
+import { TransfersPanel, MergeReview } from "@/components/billing/TransfersPanel";
 
 export const dynamic = "force-dynamic";
 
@@ -38,6 +42,7 @@ function Line({ l, reverse }: { l: PaymentLine; reverse?: string | null }) {
       <span>
         {MODE_LABELS[l.mode] ?? l.mode} <strong>{inr(l.amount)}</strong>
         {l.reference && <span className="cara-note font-mono"> · {l.reference}</span>}
+        {l.transferredFrom && <span className="cara-note"> · transferred from {l.transferredFrom}</span>}
         <span className="cara-note">
           {" "}
           · paid by {l.payerName}
@@ -47,7 +52,7 @@ function Line({ l, reverse }: { l: PaymentLine; reverse?: string | null }) {
       <span className="cara-note">
         {l.basis ? BASIS_LABELS[l.basis] : ""}
         {l.settlementStatus === "pending" && " · bank settlement pending"}
-        {reverse && l.status === "confirmed" && (
+        {reverse && l.status === "confirmed" && !l.transferredFrom && (
           <>
             {" · "}
             <ReversePaymentButton leadId={reverse} sourceId={l.id} />
@@ -98,6 +103,23 @@ export default async function PatientMoneyPage({ params }: { params: Promise<{ l
     prisma.billingInvoice.findMany({ where: { leadId }, orderBy: { issuedAt: "desc" }, select: { id: true, number: true, issuedAt: true, grandTotal: true, status: true } }),
   ]);
   const canSeeLead = can(user.role, "leads.view");
+  const canTransfer = { request: can(user.role, "billing.transfer.request"), approve: can(user.role, "billing.transfer.approve"), execute: can(user.role, "billing.transfer.execute") };
+  const [transferRows, activeEntities, pkgItems, lead] = await Promise.all([
+    transfersForLead(leadId),
+    prisma.billingEntity.findMany({ where: { active: true }, orderBy: { code: "asc" }, select: { id: true, code: true } }),
+    prisma.patientPackageItem.findMany({ where: { package: { leadId, status: "active" } }, select: { id: true, name: true, package: { select: { name: true, entityId: true } } } }),
+    prisma.lead.findUnique({ where: { id: leadId }, select: { duplicateOf: { select: { id: true, name: true } } } }),
+  ]);
+  const itemBalances = await unitBalances(pkgItems.map((i) => i.id));
+  const entityIdByCode = new Map(activeEntities.map((e) => [e.code, e.id]));
+  const transferRecords = money.records
+    .filter((r) => Number(r.balance.available) > 0 && entityIdByCode.has(r.entityCode))
+    .map((r) => ({ recordId: r.id, entityId: entityIdByCode.get(r.entityCode)!, date: r.businessDate, available: r.balance.available }));
+  const transferItems = pkgItems
+    .map((i) => ({ itemId: i.id, entityId: i.package.entityId, label: `${i.package.name} · ${i.name}`, available: itemBalances.get(i.id)!.available }))
+    .filter((i) => i.available > 0);
+  const showTransfers = transferRows.length > 0 || (canTransfer.request && (transferRecords.length > 0 || transferItems.length > 0) && activeEntities.length > 1);
+  const showMerge = !!lead?.duplicateOf && can(user.role, "billing.merge.review") && (await leadHasMoney(leadId));
   const pendingDos = money.deliveryOrders.filter((d) => d.status === "pending");
 
   return (
@@ -297,6 +319,30 @@ export default async function PatientMoneyPage({ params }: { params: Promise<{ l
             canExecute={can(user.role, "billing.refund.execute")}
             viewerId={user.id ?? null}
           />
+        </div>
+      )}
+
+      {showTransfers && (
+        <div className="cara-card space-y-3 p-5">
+          <div className="cara-sec-hd">Transfers to another GSTIN</div>
+          <TransfersPanel
+            leadId={leadId}
+            entities={activeEntities}
+            records={transferRecords}
+            items={transferItems}
+            transfers={transferRows}
+            canRequest={canTransfer.request}
+            canApprove={canTransfer.approve}
+            canExecute={canTransfer.execute}
+            viewerId={user.id ?? null}
+          />
+        </div>
+      )}
+
+      {showMerge && (
+        <div className="cara-card space-y-3 p-5">
+          <div className="cara-sec-hd">Duplicate patient — reviewed merge</div>
+          <MergeReview duplicateId={leadId} originalName={lead!.duplicateOf!.name} />
         </div>
       )}
 

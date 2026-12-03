@@ -84,6 +84,11 @@ const NEW_CAPABILITIES: Capability[] = [
   "billing.cash.review",
   "billing.period",
   "billing.reports",
+  "billing.transfer.request",
+  "billing.transfer.approve",
+  "billing.transfer.execute",
+  "billing.merge.review",
+  "billing.invoice.send",
 ];
 
 /// Every capability that now gates a top-level route. A customised role missing one of

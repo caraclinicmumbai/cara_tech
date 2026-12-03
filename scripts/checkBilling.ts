@@ -1805,6 +1805,268 @@ async function reconcileChecks() {
   }
 }
 
+// ── Part 8: transfers, legacy import, reviewed merge, delivery, ledger health (Phase 7) ──
+
+async function launchChecks() {
+  console.log("Transfers, legacy import, merge, delivery & ledger health (database)");
+  const { prisma } = await import("../lib/prisma");
+  const ent = await import("../lib/billing/entities");
+  const items = await import("../lib/billing/items");
+  const pay = await import("../lib/billing/payments");
+  const bills = await import("../lib/billing/bills");
+  const ledger = await import("../lib/billing/ledger");
+  const master = await import("../lib/billing/packageMaster");
+  const pk = await import("../lib/billing/packages");
+  const tr = await import("../lib/billing/transfers");
+  const legacy = await import("../lib/billing/legacyImport");
+  const merge = await import("../lib/billing/merge");
+  const delivery = await import("../lib/billing/delivery");
+  const health = await import("../lib/billing/invariants");
+  const { istDateKey } = await import("../lib/datetime");
+  const TAG = "ZZCHK-LCH";
+  const today = istDateKey(new Date());
+  const yesterday = istDateKey(new Date(Date.now() - 86_400_000));
+  let n = 0;
+  const key = () => `${TAG}-${Date.now()}-${n++}`;
+  const CH = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const gstin = (state: string, pan: string) => {
+    for (const c of CH) if (!ent.gstinProblem(`${state}${pan}1Z${c}`)) return `${state}${pan}1Z${c}`;
+    throw new Error("no check char");
+  };
+
+  async function cleanup() {
+    const leads = (await prisma.lead.findMany({ where: { name: { startsWith: TAG } }, select: { id: true } })).map((l) => l.id);
+    const ents = await prisma.billingEntity.findMany({ where: { code: { startsWith: "ZZLC" } }, select: { id: true } });
+    const entIds = ents.map((e) => e.id);
+    await prisma.accountsException.deleteMany({ where: { leadId: { in: leads } } });
+    await prisma.transferRequest.deleteMany({ where: { leadId: { in: leads } } });
+    await prisma.leadMergeAlias.deleteMany({ where: { mergedLeadId: { in: leads } } });
+    const pkgs = await prisma.patientPackage.findMany({ where: { leadId: { in: leads } }, select: { id: true } });
+    const pitems = await prisma.patientPackageItem.findMany({ where: { packageId: { in: pkgs.map((x) => x.id) } }, select: { id: true } });
+    await prisma.packageUnitEvent.deleteMany({ where: { itemId: { in: pitems.map((x) => x.id) } } });
+    await prisma.patientPackageItem.deleteMany({ where: { id: { in: pitems.map((x) => x.id) } } });
+    await prisma.patientPackage.deleteMany({ where: { id: { in: pkgs.map((x) => x.id) } } });
+    const invoices = await prisma.billingInvoice.findMany({ where: { leadId: { in: leads } }, select: { id: true } });
+    await prisma.invoiceDelivery.deleteMany({ where: { invoiceId: { in: invoices.map((i) => i.id) } } });
+    await prisma.invoiceFunding.deleteMany({ where: { invoiceId: { in: invoices.map((i) => i.id) } } });
+    await prisma.billingInvoiceLine.deleteMany({ where: { invoiceId: { in: invoices.map((i) => i.id) } } });
+    await prisma.billingInvoice.deleteMany({ where: { id: { in: invoices.map((i) => i.id) } } });
+    await prisma.billingPreview.deleteMany({ where: { leadId: { in: leads } } });
+    const records = (await prisma.prepaidRecord.findMany({ where: { leadId: { in: leads } }, select: { id: true } })).map((r) => r.id);
+    await prisma.ledgerEntry.deleteMany({ where: { recordId: { in: records } } });
+    await prisma.billingHold.deleteMany({ where: { leadId: { in: leads } } });
+    const sources = await prisma.paymentSource.findMany({ where: { leadId: { in: leads } }, select: { id: true } });
+    await prisma.fundingPortion.deleteMany({ where: { sourceId: { in: sources.map((x) => x.id) } } });
+    await prisma.prepaidRecord.deleteMany({ where: { id: { in: records } } });
+    await prisma.paymentSource.deleteMany({ where: { leadId: { in: leads } } });
+    await prisma.lead.updateMany({ where: { id: { in: leads } }, data: { duplicateOfId: null } });
+    await prisma.lead.deleteMany({ where: { id: { in: leads } } });
+    const bp = await prisma.billingPackage.findMany({ where: { code: { startsWith: "ZZLCPKG" } }, select: { id: true } });
+    const bpv = await prisma.billingPackageVersion.findMany({ where: { packageId: { in: bp.map((x) => x.id) } }, select: { id: true } });
+    await prisma.billingPackageComponent.deleteMany({ where: { versionId: { in: bpv.map((x) => x.id) } } });
+    await prisma.billingPackageVersion.deleteMany({ where: { id: { in: bpv.map((x) => x.id) } } });
+    await prisma.billingPackage.deleteMany({ where: { id: { in: bp.map((x) => x.id) } } });
+    const its = (await prisma.billingItem.findMany({ where: { code: { startsWith: "ZZLCH-" } }, select: { id: true } })).map((i) => i.id);
+    await prisma.billingItemVersion.deleteMany({ where: { itemId: { in: its } } });
+    await prisma.billingItem.deleteMany({ where: { id: { in: its } } });
+    await prisma.branch.deleteMany({ where: { code: { startsWith: "ZZLC" } } });
+    await prisma.invoiceSeries.deleteMany({ where: { entityId: { in: entIds } } });
+    await prisma.billingEntity.deleteMany({ where: { id: { in: entIds } } });
+    await prisma.user.deleteMany({ where: { email: { startsWith: "zzchk-lch" } } });
+  }
+  await cleanup();
+
+  try {
+    const actor = { id: null, email: "check:billing" };
+    const mkUser = async (k: string, role: string) => {
+      const u = await prisma.user.create({ data: { email: `zzchk-lch-${k}@x`, name: k, role, passwordHash: "x" } });
+      return { id: u.id, email: u.email };
+    };
+    const desk = await mkUser("desk", "front_desk");
+    const mgrMh = await mkUser("mgr-mh", "branch_manager");
+    const mgrKa = await mkUser("mgr-ka", "branch_manager");
+    const acct = await mkUser("acct", "accounts");
+    const mh = await ent.createEntity({ code: "ZZLC-MH", legalName: "Launch MH", gstin: gstin("27", "ZZZZS1234Z"), invoicePrefix: "ZZL" }, actor);
+    const ka = await ent.createEntity({ code: "ZZLC-KA", legalName: "Launch KA", gstin: gstin("29", "ZZZZS1234Z"), invoicePrefix: "ZZK" }, actor);
+    const brMh = await prisma.branch.create({ data: { code: "ZZLC1", name: "ZZ Launch MH", billingEntityId: mh } });
+    await prisma.branch.create({ data: { code: "ZZLC2", name: "ZZ Launch KA", billingEntityId: ka } });
+    const { itemId: unit, versionId } = await items.createItem({ code: "ZZLCH-UNIT", kind: "service", fields: { name: "Launch unit", category: "Check", unit: "unit", hsnSac: "999722", gstRate: "0", zeroRateReference: "check", priceMode: "exclusive", price: "1000" }, actor });
+    await items.publishVersion({ versionId, reason: "check", actor });
+    const lead = (k: string, phone = "+910000000601") => prisma.lead.create({ data: { name: `${TAG} ${k}`, phone } });
+    const pos = (leadId: string, amount: string, purpose: "advance" | "direct" = "advance", date = today) =>
+      pay.recordPayment({ idempotencyKey: key(), leadId, branchId: brMh.id, mode: "card_pos", purpose, amount, payerName: "P", reference: key(), posResult: "successful", businessDate: date, actor });
+    const avail = async (leadId: string, entityId: string) => {
+      const recs = await prisma.prepaidRecord.findMany({ where: { leadId, entityId }, select: { id: true } });
+      const b = await ledger.recordBalances(recs.map((r) => r.id));
+      return [...b.values()].reduce((s, x) => s.plus(x.available), new Prisma.Decimal(0)).toFixed(2);
+    };
+
+    await check("D06 PKG12: a transfer request moves nothing and reserves the money; two different approvers + arrangement; executes once", async () => {
+      const L = await lead("D06");
+      await pos(L.id, "10000", "advance", yesterday);
+      const [record] = await prisma.prepaidRecord.findMany({ where: { leadId: L.id } });
+      const op = key();
+      const req = { operationKey: op, leadId: L.id, kind: "money" as const, fromEntityId: mh, toEntityId: ka, selections: [{ recordId: record.id, amount: "6000" }], reason: "treatment continues in Bengaluru", actor: desk };
+      const r = await tr.requestTransfer(req);
+      assert.equal((await tr.requestTransfer(req)).id, r.id, "a retried request is the same request");
+      assert.equal(await avail(L.id, mh), "4000.00", "₹6,000 reserved at the source");
+      assert.equal(await avail(L.id, ka), "0.00", "nothing usable at the destination yet");
+      await assert.rejects(tr.executeTransfer({ id: r.id, actor: acct }), /Both sides must approve/);
+      await assert.rejects(tr.approveTransfer({ id: r.id, side: "source", actor: desk }), /someone else must approve/);
+      await tr.approveTransfer({ id: r.id, side: "source", actor: mgrMh });
+      await assert.rejects(tr.approveTransfer({ id: r.id, side: "destination", arrangementRef: "ARR-1", actor: mgrMh }), /two different people/);
+      await assert.rejects(tr.approveTransfer({ id: r.id, side: "destination", actor: mgrKa }), /arrangement reference/);
+      assert.equal((await tr.approveTransfer({ id: r.id, side: "destination", arrangementRef: "ARR-1", actor: mgrKa })).status, "approved");
+      assert.equal((await tr.executeTransfer({ id: r.id, actor: acct })).changed, true);
+      assert.equal((await tr.executeTransfer({ id: r.id, actor: acct })).changed, false, "executes once");
+      assert.equal(await avail(L.id, mh), "4000.00");
+      assert.equal(await avail(L.id, ka), "6000.00");
+      const kaRec = await prisma.prepaidRecord.findFirstOrThrow({ where: { leadId: L.id, entityId: ka } });
+      assert.equal(kaRec.businessDate.toISOString().slice(0, 10), yesterday, "traced to the original payment's date");
+      assert.equal(await prisma.paymentSource.count({ where: { leadId: L.id } }), 1, "no new collection");
+      const ex = await prisma.accountsException.findFirstOrThrow({ where: { refType: "transfer", refId: r.id } });
+      assert.equal(ex.kind, "inter_entity_transfer");
+      assert.equal(ex.amount!.toFixed(2), "6000.00");
+    });
+
+    await check("PKG12: a rejected transfer releases the reserved money", async () => {
+      const L = await lead("Reject");
+      await pos(L.id, "5000");
+      const [record] = await prisma.prepaidRecord.findMany({ where: { leadId: L.id } });
+      const r = await tr.requestTransfer({ operationKey: key(), leadId: L.id, kind: "money", fromEntityId: mh, toEntityId: ka, selections: [{ recordId: record.id, amount: "5000" }], reason: "moving", actor: desk });
+      assert.equal(await avail(L.id, mh), "0.00");
+      await tr.rejectTransfer({ id: r.id, note: "no arrangement in place", actor: mgrMh });
+      assert.equal(await avail(L.id, mh), "5000.00");
+      await assert.rejects(tr.approveTransfer({ id: r.id, side: "source", actor: mgrMh }), /rejected/);
+    });
+
+    await check("PKG12 PKG14: transferred sessions take their undelivered value with them — never counted twice", async () => {
+      const p = await master.createPackage({ code: "ZZLCPKG", fields: { name: "Four", validityDays: 90, cancellationTerms: "t", components: [{ itemId: unit, units: 4, allocatedUnitBase: "10000" }] }, actor });
+      const pv = await prisma.billingPackageVersion.findFirstOrThrow({ where: { packageId: p.packageId } });
+      await master.publishPackage(pv.id, "check", actor);
+      const L = await lead("Sessions");
+      await pos(L.id, "40000", "direct");
+      const portion = await prisma.fundingPortion.findFirstOrThrow({ where: { source: { leadId: L.id }, purpose: "direct" } });
+      const b = await bills.createBill({ leadId: L.id, branchId: brMh.id, actor: desk });
+      await bills.addPackage({ previewId: b.id, packageId: p.packageId, actor: desk });
+      await bills.setFunding(b.id, [{ kind: "direct", portionId: portion.id, amount: "40000" }]);
+      const v = (await bills.loadBill(b.id))!;
+      await bills.issueInvoice({ previewId: b.id, expectedHash: v.calc!.hash, operationKey: key(), actor: desk });
+      const it = await prisma.patientPackageItem.findFirstOrThrow({ where: { package: { leadId: L.id } } });
+      await assert.rejects(tr.requestTransfer({ operationKey: key(), leadId: L.id, kind: "sessions", fromEntityId: mh, toEntityId: ka, packageItemId: it.id, units: 5, reason: "x", actor: desk }), /Only 4/);
+      const r = await tr.requestTransfer({ operationKey: key(), leadId: L.id, kind: "sessions", fromEntityId: mh, toEntityId: ka, packageItemId: it.id, units: 2, reason: "relocating", actor: desk });
+      await tr.approveTransfer({ id: r.id, side: "source", arrangementRef: "ARR-2", actor: mgrMh });
+      await tr.approveTransfer({ id: r.id, side: "destination", actor: mgrKa });
+      await tr.executeTransfer({ id: r.id, actor: acct });
+      const src = (await pk.unitBalances([it.id])).get(it.id)!;
+      assert.equal(src.available, 2);
+      assert.equal(src.deferred, "20000.00");
+      const dest = await prisma.patientPackageItem.findFirstOrThrow({ where: { package: { leadId: L.id, entityId: ka } } });
+      const d = (await pk.unitBalances([dest.id])).get(dest.id)!;
+      assert.equal(d.available, 2);
+      assert.equal(d.deferred, "20000.00", "₹40,000 total deferred, not ₹60,000");
+    });
+
+    await check("PC08: legacy prepaid imports the TRUE residual, keeps the original date, quarantines doubt, and re-runs are no-ops", async () => {
+      const L = await lead("Legacy", "+910000007701");
+      await lead("Shared A", "+910000007702");
+      await lead("Shared B", "+910000007702");
+      const id = `${TAG}-${Date.now()}`;
+      const csv = [
+        "legacy_id,lead_id,phone,entity_code,branch_code,payment_date,mode,amount,reference,used_amount,refunded_amount",
+        `${id}-1,,+91 00000 07701,zzlc-mh,,${yesterday},upi,"20,000",UTR1,12000,0`,
+        `${id}-2,${L.id},,ZZLC-MH,ZZLC1,${yesterday},cash,5000,,1000,500`,
+        `${id}-3,,9100000077 02,ZZLC-MH,,${yesterday},cash,1000,,0,0`,
+        `${id}-4,${L.id},,NOPE,,${yesterday},cash,1000,,0,0`,
+        `${id}-5,${L.id},,ZZLC-MH,,${yesterday},cash,1000,,900,200`,
+        `${id}-1,${L.id},,ZZLC-MH,,${yesterday},cash,1000,,0,0`,
+      ].join("\n");
+      const rows = legacy.parseLegacyCsv(csv);
+      const dry = await legacy.importLegacyRows(rows, { apply: false, actor });
+      assert.equal(dry.summary.imported, 2);
+      assert.equal(await prisma.paymentSource.count({ where: { leadId: L.id } }), 0, "a dry run writes nothing");
+      const res = await legacy.importLegacyRows(rows, { apply: true, actor });
+      assert.equal(res.summary.imported, 2);
+      assert.equal(res.summary.quarantined, 4);
+      assert.match(res.rows.find((r) => r.legacyId === `${id}-3`)!.reason!, /share that phone/);
+      assert.match(res.rows.find((r) => r.legacyId === `${id}-5`)!.reason!, /more than the amount/);
+      assert.equal(res.summary.available, "11500.00", "₹25,000 − ₹13,000 used − ₹500 refunded");
+      assert.equal(await avail(L.id, mh), "11500.00");
+      const rec = await prisma.prepaidRecord.findFirstOrThrow({ where: { leadId: L.id } });
+      assert.equal(rec.businessDate.toISOString().slice(0, 10), yesterday);
+      const again = await legacy.importLegacyRows(rows, { apply: true, actor });
+      assert.equal(again.summary.imported, 0);
+      assert.equal(again.summary.alreadyImported, 2);
+      assert.equal(await avail(L.id, mh), "11500.00", "no second credit");
+    });
+
+    await check("ENO08 ENO11: a duplicate holding money merges only after an attested review; a same-day clash is refused", async () => {
+      const orig = await lead("Orig");
+      const dup = await prisma.lead.create({ data: { name: `${TAG} Dup`, phone: "+910000000602", duplicateOfId: orig.id } });
+      await pos(orig.id, "3000");
+      await pos(dup.id, "2000");
+      assert.equal(await pay.leadHasMoney(dup.id), true);
+      await assert.rejects(merge.reviewMoneyMerge({ duplicateId: dup.id, reason: "same person, checked ID", attested: false, actor: acct }), /Confirm/);
+      await assert.rejects(merge.reviewMoneyMerge({ duplicateId: dup.id, reason: "same person, checked ID", attested: true, actor: acct }), /same entity on/);
+      assert.equal(await prisma.paymentSource.count({ where: { leadId: dup.id } }), 1, "a refused merge moves nothing");
+      const dup2 = await prisma.lead.create({ data: { name: `${TAG} Dup2`, phone: "+910000000603", duplicateOfId: orig.id } });
+      await pos(dup2.id, "1500", "advance", yesterday);
+      const m = await merge.reviewMoneyMerge({ duplicateId: dup2.id, reason: "same person — Aadhaar checked at desk", attested: true, actor: acct });
+      assert.equal(m.moved.payments, 1);
+      assert.equal(m.moved.prepaidRecords, 1);
+      assert.equal(await pay.leadHasMoney(dup2.id), false, "the ordinary merge can now go ahead");
+      assert.equal(await avail(orig.id, mh), "4500.00", "balances travel intact");
+      assert.equal(await merge.survivorOf(dup2.id), orig.id);
+    });
+
+    await check("INV12 ENO20: sending an invoice is once per click; a failure goes to Accounts; a cancelled invoice is never sent", async () => {
+      const L = await lead("Send");
+      await pos(L.id, "2000");
+      const [record] = await prisma.prepaidRecord.findMany({ where: { leadId: L.id } });
+      const b = await bills.createBill({ leadId: L.id, branchId: brMh.id, actor: desk });
+      await bills.addLine({ previewId: b.id, itemId: unit, quantity: "1", actor: desk });
+      await bills.setFunding(b.id, [{ kind: "prepaid", recordId: record.id, amount: "1000" }]);
+      const v = (await bills.loadBill(b.id))!;
+      const inv = await bills.issueInvoice({ previewId: b.id, expectedHash: v.calc!.hash, operationKey: key(), actor: desk });
+      // Never a real WhatsApp send from a check — fake senders only.
+      let calls = 0;
+      const ok: typeof import("../lib/messages").sendLeadDocument = async (_lead, file) => {
+        calls++;
+        assert.ok(file.buffer.subarray(0, 4).toString() === "%PDF");
+        return { ok: true, message: { id: "fake-msg" } as never };
+      };
+      const fail: typeof ok = async () => ({ ok: false, error: "Outside the 24h window" });
+      const op = key();
+      assert.equal((await delivery.sendInvoice({ invoiceId: inv.invoiceId, operationKey: op, actor: desk }, ok)).status, "sent");
+      const replay = await delivery.sendInvoice({ invoiceId: inv.invoiceId, operationKey: op, actor: desk }, ok);
+      assert.equal(replay.replay, true);
+      assert.equal(calls, 1, "a double-click sends once");
+      const f = await delivery.sendInvoice({ invoiceId: inv.invoiceId, operationKey: key(), actor: desk }, fail);
+      assert.equal(f.status, "failed");
+      assert.equal(await prisma.accountsException.count({ where: { leadId: L.id, kind: "delivery_failed" } }), 1);
+      await prisma.billingInvoice.update({ where: { id: inv.invoiceId }, data: { status: "cancelled" } });
+      await assert.rejects(delivery.sendInvoice({ invoiceId: inv.invoiceId, operationKey: key(), actor: desk }, ok), /cancelled/);
+      assert.equal(calls, 1);
+    });
+
+    await check("NFR: the ledger health check finds nothing wrong after all of the above", async () => {
+      const r = await health.checkLedger();
+      assert.deepEqual(r.problems, []);
+      assert.ok(r.checked.transfers >= 1);
+      // … and it does catch a bad row: spend more than a record holds.
+      const L = await lead("Health");
+      await pos(L.id, "100");
+      const p = await prisma.fundingPortion.findFirstOrThrow({ where: { source: { leadId: L.id } } });
+      const bad = await prisma.ledgerEntry.create({ data: { recordId: p.recordId!, portionId: p.id, kind: "redeem", amount: new Prisma.Decimal(150), refType: "check" } });
+      const r2 = await health.checkLedger();
+      await prisma.ledgerEntry.delete({ where: { id: bad.id } });
+      assert.ok(r2.problems.some((x) => x.check === "prepaid.available" && x.ref === p.id));
+    });
+  } finally {
+    await cleanup();
+  }
+}
+
 (async () => {
   await engineChecks();
   if (process.env.CHECK_DB !== "0") {
@@ -1814,6 +2076,7 @@ async function reconcileChecks() {
     await packageChecks();
     await correctionChecks();
     await reconcileChecks();
+    await launchChecks();
   }
   console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);
   process.exit(process.exitCode ?? 0);

@@ -3343,3 +3343,80 @@ model CashMovement {
 
   @@index([shiftId])
 }
+
+/// A request to use a patient's money or sessions under a DIFFERENT GSTIN (§3.4 PKG12) —
+/// "CARA Mumbai" and "CARA Karnataka" are separate even under one brand and company.
+/// The request itself moves nothing (money is reserved so it isn't spent meanwhile). It
+/// needs a source approval and a destination approval by two different people (neither
+/// the requester) and the recorded arrangement (supplier, contract, tax, settlement).
+/// Only then can Accounts execute exactly the approved amount / units, once — the
+/// original payment and purchase history stay where they were, nothing counts as a new
+/// collection, and the inter-entity balance is left for Accounts to settle.
+model TransferRequest {
+  id                 String    @id @default(cuid())
+  leadId             String
+  /// money | sessions
+  kind               String
+  fromEntityId       String
+  toEntityId         String
+  amount             Decimal?  @db.Decimal(14, 2)
+  /// For money: [{recordId, amount}] at the source.
+  selections         Json?
+  packageItemId      String?
+  units              Int?
+  reason             String
+  evidence           String?
+  /// requested | approved | executed | rejected | cancelled
+  status             String    @default("requested")
+  holdOperationKey   String?   @unique
+  requestedById      String?
+  createdAt          DateTime  @default(now())
+  sourceApprovedById String?
+  sourceApprovedAt   DateTime?
+  destApprovedById   String?
+  destApprovedAt     DateTime?
+  arrangementRef     String?
+  decisionNote       String?
+  executedById       String?
+  executedAt         DateTime?
+  exceptionId        String?
+  operationKey       String    @unique
+
+  @@index([leadId, status])
+}
+
+/// A reviewed merge of two patient records that both hold money (§3.4 ENO08). The merged
+/// record's financial rows move to the surviving patient after a person confirms they are
+/// the same person; this row keeps the merged identity forever. Immutable documents
+/// (issued invoices) keep the name they were issued to.
+model LeadMergeAlias {
+  id              String   @id @default(cuid())
+  survivingLeadId String
+  mergedLeadId    String   @unique
+  mergedName      String
+  mergedPhone     String
+  reason          String
+  moved           Json
+  reviewedById    String?
+  createdAt       DateTime @default(now())
+
+  @@index([survivingLeadId])
+}
+
+/// Sending an issued invoice to the patient (§3.4 INV12, ENO20). One row per attempt; a
+/// double click is one attempt (operation key). A failure leaves the invoice untouched
+/// and becomes an owned Accounts item to resend.
+model InvoiceDelivery {
+  id           String   @id @default(cuid())
+  invoiceId    String
+  channel      String   @default("whatsapp")
+  /// sending | sent | failed
+  status       String   @default("sending")
+  error        String?
+  messageId    String?
+  operationKey String   @unique
+  sentById     String?
+  createdAt    DateTime @default(now())
+
+  @@index([invoiceId])
+}

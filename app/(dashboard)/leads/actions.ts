@@ -329,7 +329,7 @@ export async function mergeDuplicateLead(
   // two people's balances on a phone match alone is exactly what ENO08/ENO11 forbid. The
   // money stays on its own record until a reviewed merge exists.
   if (await leadHasMoney(dup.id)) {
-    return { ok: false, error: "This lead has payments recorded against it — it can't be merged automatically. Ask Accounts." };
+    return { ok: false, error: "This lead has payments recorded against it — it can't be merged automatically. Accounts reviews it on the patient's money page first." };
   }
 
   // Ownership after a merge belongs to the counsellor who was already working the

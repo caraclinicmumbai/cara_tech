@@ -461,6 +461,9 @@ export type PaymentLine = {
   mode: string;
   purpose: string;
   amount: string;
+  /// Set on a record that received this payment's money by an approved transfer
+  /// (PKG12): `amount` is then only the part that landed on that record.
+  transferredFrom?: string;
   payerName: string;
   payerRelation: string | null;
   businessDate: string;
@@ -571,7 +574,13 @@ export async function patientMoney(leadId: string): Promise<PatientMoney | null>
     entityGstin: r.entity.gstin,
     currency: r.currency,
     balance: view(bal.get(r.id)!),
-    lines: sources.filter((s) => s.portions.some((p) => p.recordId === r.id)).map(line),
+    lines: sources
+      .filter((s) => s.portions.some((p) => p.recordId === r.id))
+      .map((s) => {
+        if (s.entityId === r.entityId) return line(s);
+        const landed = s.portions.filter((p) => p.recordId === r.id).reduce((a, p) => a.plus(p.amount), new D(0));
+        return { ...line(s), amount: landed.toFixed(2), transferredFrom: s.entity.code };
+      }),
     quoteIds: r.quoteLinks.map((q) => q.quoteId),
   }));
 
@@ -651,9 +660,12 @@ export async function paymentQueue(filter: { entityId?: string | null } = {}) {
 /// Does this lead have any money history? Lead delete and merge refuse when it does
 /// (ENO08): a payment, a prepaid record or a DO must never disappear with a lead.
 export async function leadHasMoney(leadId: string): Promise<boolean> {
-  const [p, d] = await Promise.all([
+  const counts = await Promise.all([
     prisma.paymentSource.count({ where: { leadId } }),
     prisma.emiDeliveryOrder.count({ where: { leadId } }),
+    prisma.billingInvoice.count({ where: { leadId } }),
+    prisma.patientPackage.count({ where: { leadId } }),
+    prisma.billingPreview.count({ where: { leadId } }),
   ]);
-  return p + d > 0;
+  return counts.some((n) => n > 0);
 }

@@ -5,13 +5,16 @@ import { formatIst } from "@/lib/datetime";
 import { openExceptions } from "@/lib/billing/reversals";
 import { ExceptionResolve } from "@/components/billing/ExceptionResolve";
 import { TakeException } from "@/components/billing/TakeException";
+import { checkLedger } from "@/lib/billing/invariants";
 
 export const dynamic = "force-dynamic";
 
 // Accounts review (§3.4 PAY15, INV11, PAY10, PAY12): everything that needs Accounts —
 // cancellations waiting for an independent decision, refunds waiting for approval or
 // payout, and exceptions (a replacement's restricted residual, a reversal of money that
-// was already spent) to resolve. Route-guarded to billing.exception.resolve.
+// was already spent, a transfer to settle between entities, an invoice that couldn't be
+// sent) to resolve, transfers waiting on approval, and the ledger health check.
+// Route-guarded to billing.exception.resolve.
 
 const inr = (v: string | number) => `₹${Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const KIND: Record<string, string> = {
@@ -19,6 +22,8 @@ const KIND: Record<string, string> = {
   reversal_after_use: "Reversal of spent money",
   settlement_difference: "Settlement difference",
   unidentified_deposit: "Unidentified deposit",
+  inter_entity_transfer: "Inter-entity transfer to settle",
+  delivery_failed: "Invoice not delivered",
 };
 
 function waitedDays(iso: string): number {
@@ -27,12 +32,16 @@ function waitedDays(iso: string): number {
 
 export default async function AccountsReviewPage() {
   const user = await requireCapability("billing.exception.resolve");
-  const [exceptions, cancellations, refunds] = await Promise.all([
+  const [exceptions, cancellations, refunds, transfers, health] = await Promise.all([
     openExceptions(),
     prisma.invoiceCorrection.findMany({ where: { status: "requested" }, orderBy: { requestedAt: "asc" }, include: { invoice: { select: { id: true, number: true, grandTotal: true, lead: { select: { name: true } } } } } }),
     prisma.refundRequest.findMany({ where: { status: { in: ["requested", "approved", "processing"] } }, orderBy: { requestedAt: "asc" } }),
+    prisma.transferRequest.findMany({ where: { status: { in: ["requested", "approved"] } }, orderBy: { createdAt: "asc" } }),
+    checkLedger(),
   ]);
-  const refundLeads = await prisma.lead.findMany({ where: { id: { in: refunds.map((r) => r.leadId) } }, select: { id: true, name: true } });
+  const refundLeads = await prisma.lead.findMany({ where: { id: { in: [...refunds, ...transfers].map((r) => r.leadId) } }, select: { id: true, name: true } });
+  const entityCodes = await prisma.billingEntity.findMany({ where: { id: { in: transfers.flatMap((t) => [t.fromEntityId, t.toEntityId]) } }, select: { id: true, code: true } });
+  const code = (id: string) => entityCodes.find((e) => e.id === id)?.code ?? "?";
   const owners = await prisma.user.findMany({ where: { id: { in: exceptions.map((e) => e.assignedToId).filter((x): x is string => !!x) } }, select: { id: true, name: true, email: true } });
   const ownerName = (id: string | null) => owners.find((o) => o.id === id)?.name ?? owners.find((o) => o.id === id)?.email ?? null;
   const open = exceptions.filter((e) => e.status === "open");
@@ -81,6 +90,23 @@ export default async function AccountsReviewPage() {
       </div>
 
       <div className="cara-card space-y-3 p-5">
+        <div className="cara-sec-hd">Transfers to another GSTIN ({transfers.length})</div>
+        {transfers.length === 0 && <p className="cara-note">None waiting.</p>}
+        {transfers.map((t) => (
+          <div key={t.id} className="text-sm">
+            <span className="cara-badge">{t.status === "approved" ? "ready to carry out" : "waiting for approval"}</span>{" "}
+            <Link href={`/billing/patients/${t.leadId}`} className="underline">
+              {refundLeads.find((l) => l.id === t.leadId)?.name ?? "Patient"}
+            </Link>{" "}
+            · {t.kind === "money" ? inr(t.amount!.toFixed(2)) : `${t.units} session(s)`} · {code(t.fromEntityId)} → {code(t.toEntityId)}{" "}
+            <span className="cara-note">
+              — {t.reason} · asked {formatIst(t.createdAt)}
+            </span>
+          </div>
+        ))}
+      </div>
+
+      <div className="cara-card space-y-3 p-5">
         <div className="cara-sec-hd">Open exceptions ({open.length})</div>
         {open.length === 0 && <p className="cara-note">Nothing to resolve.</p>}
         {open.map((e) => (
@@ -107,6 +133,29 @@ export default async function AccountsReviewPage() {
             </div>
             <div className="cara-note">{e.summary}</div>
             <ExceptionResolve id={e.id} />
+          </div>
+        ))}
+      </div>
+
+      <div className="cara-card space-y-2 p-5">
+        <div className="cara-sec-hd">Ledger health</div>
+        {health.problems.length === 0 ? (
+          <p className="text-sm text-success">
+            Every balance adds up — {health.checked.prepaidPortions} prepaid portions, {health.checked.billPayments} bill payments, {health.checked.invoices} invoices, {health.checked.packageItems} package items re-checked just now.
+          </p>
+        ) : (
+          <>
+            <p className="text-sm text-danger">{health.problems.length} balance(s) don&apos;t add up — tell the admin before anyone uses these records.</p>
+            {health.problems.map((p, i) => (
+              <div key={i} className="font-mono text-xs">
+                {p.check} {p.ref}: {p.detail}
+              </div>
+            ))}
+          </>
+        )}
+        {health.warnings.map((w, i) => (
+          <div key={i} className="cara-note">
+            {w.detail} <span className="font-mono">({w.ref})</span>
           </div>
         ))}
       </div>

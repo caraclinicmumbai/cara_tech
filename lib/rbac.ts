@@ -207,6 +207,17 @@ export const CAPABILITIES = [
   "billing.cash.review",
   "billing.period",
   "billing.reports",
+  // Launch & hardening (§3.4 PKG12, ENO08, INV12). `transfer.request` = ask to move a
+  // patient's prepaid money or package sessions to another GSTIN. `transfer.approve` = one
+  // side's sign-off (never your own request; the two sides are different people).
+  // `transfer.execute` = carry out a fully approved transfer. `merge.review` = attest two
+  // patient records holding money are the same person and move the money. `invoice.send`
+  // = send an issued invoice to the patient on WhatsApp.
+  "billing.transfer.request",
+  "billing.transfer.approve",
+  "billing.transfer.execute",
+  "billing.merge.review",
+  "billing.invoice.send",
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -352,6 +363,11 @@ export const CAPABILITY_GROUPS: {
       { key: "billing.cash.review", label: "Review cash drawer variances" },
       { key: "billing.period", label: "Close accounting periods" },
       { key: "billing.reports", label: "Billing reports & export" },
+      { key: "billing.transfer.request", label: "Request a transfer to another GSTIN" },
+      { key: "billing.transfer.approve", label: "Approve one side of a transfer (not your own)" },
+      { key: "billing.transfer.execute", label: "Carry out an approved transfer" },
+      { key: "billing.merge.review", label: "Review & merge duplicate patients holding money" },
+      { key: "billing.invoice.send", label: "Send invoices to patients on WhatsApp" },
     ],
   },
 ];
@@ -390,6 +406,8 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "billing.package.manage",
     "billing.refund.request",
     "billing.cash",
+    "billing.transfer.request",
+    "billing.invoice.send",
   ],
   telecaller: [
     "leads.view",
@@ -518,6 +536,9 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "billing.cash",
     "billing.cash.review",
     "billing.reports",
+    "billing.transfer.request",
+    "billing.transfer.approve",
+    "billing.invoice.send",
   ],
   sales_head: [
     "leads.view",
@@ -568,6 +589,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "billing.package.approve",
     "billing.refund.approve",
     "billing.reports",
+    "billing.transfer.approve",
   ],
 
   // ── The post-sales / clinical roles (§post-sales). Note what is ABSENT from all
@@ -625,6 +647,11 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "billing.cash.review",
     "billing.period",
     "billing.reports",
+    "billing.transfer.request",
+    "billing.transfer.approve",
+    "billing.transfer.execute",
+    "billing.merge.review",
+    "billing.invoice.send",
   ],
 };
 

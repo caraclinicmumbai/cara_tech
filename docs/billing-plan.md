@@ -105,10 +105,14 @@ PAY13, PAY14, PAY15, ENO10, INV12 export; T30, T31, D01, D07, report definitions
 - Bank/provider/lender settlement matching (fees separate), cash shift close with
   variance, "Needs checking" queue with owners, the report set.
 
-### Phase 7 — Cross-GSTIN transfers, migration, hardening
-PKG12, PC08, ENO08, ENO19, ENO20, NFR01–06; D06, X09, X18–X22.
-- Transfer-approval request (moves nothing by itself), legacy prepaid/payment import with
-  true residuals, concurrency and load tests while importing.
+### Phase 7 — Cross-GSTIN transfers, migration, hardening ✅ built on `dev`
+PKG12, PC08, ENO08, ENO20, NFR; D06, X09.
+- Transfer-approval request (moves nothing by itself; money reserved), two-sided approval
+  with arrangement, one-time execution; legacy prepaid import with true residuals and
+  quarantine; reviewed merge of duplicates holding money; WhatsApp invoice delivery;
+  ledger health checker.
+- Not built: a load/concurrency harness (X18–X22) and ENO19 checkout capacity during
+  migration — see flow 17 limitations.
 
 ## Decisions taken by default (change any of these by saying so)
 
@@ -136,6 +140,11 @@ PKG12, PC08, ENO08, ENO19, ENO20, NFR01–06; D06, X09, X18–X22.
 | D20 | Who approves | Cancellations: Accounts (never the requester). Refunds: Sales Head or Accounts approve, Accounts executes. Reversals: Accounts. | ENO03; the PRD has no separate Finance role yet. |
 | D21 | Late entries in a closed period | Keep the original date (grouping, history); post on today's date (`postedDate`). Locks move forward only. | G07, PC02, "closed periods retain current permitted posting with the original received date stored separately". |
 | D22 | Settlement gaps | Patients paid − documented fee − deposit ≠ 0 → Accounts exception; the patient never owes it. | PAY13, T30. |
+| D23 | Transfer approvals | Source and destination each approve (two different people, not the requester); the second approval must record the arrangement. Approvers: branch manager, sales head, Accounts; Accounts executes. | PKG12, D06. |
+| D24 | Where transferred money lands | A new advance portion of the original payment, on a destination record dated with that payment's date — never a new collection. | PKG12, ENO10. |
+| D25 | Legacy identity | `lead_id`, or a phone matching exactly one patient; anything else quarantined. | PC08, ENO11. |
+| D26 | Merging a duplicate holding money | Accounts attests same person; all billing records move; refused on a same-GSTIN same-date record clash. | ENO08. |
+| D27 | Invoice delivery | WhatsApp document in the 24h window, else the `WHATSAPP_TEMPLATE_INVOICE` template; failures go to Accounts review. | INV12, ENO20. |
 
 ## Decisions only CARA can make (needed before go-live, not before building)
 
