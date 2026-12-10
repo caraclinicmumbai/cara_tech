@@ -69,7 +69,11 @@ does, rather than silently hiding replies.
   the message the patient will receive** and **pre-fills the body variables from the
   lead** (`lib/templateFill.ts` — name, treatment, clinic/branch, rep, guessed from the
   words before each `{{n}}`). The agent can overwrite any slot; sending is blocked while
-  one is blank, because Meta rejects an empty parameter.
+  one is blank, because Meta rejects an empty parameter. The picker opens on a **search
+  box** over the list (each entry shows the name, language and the start of the text).
+  Every typed word must appear in the name, category or text, in any order; templates
+  whose name matches are listed first, and Enter picks the top one. The "/" menu below
+  uses the same search (`searchTemplates`).
 - **What the thread stores:** a template send is logged with its **rendered body** (the
   approved text with the variables filled in), not the template's internal name, so the
   chat reads as the patient read it. `Message.templateName` is kept alongside it and

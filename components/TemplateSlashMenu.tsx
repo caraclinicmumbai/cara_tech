@@ -19,11 +19,24 @@ const MAX_SHOWN = 8;
 
 /// Templates matching the words typed after the slash, in the template's name or its text.
 export function matchTemplates(templates: WhatsAppTemplate[], query: string): WhatsAppTemplate[] {
-  const q = query.toLowerCase().replace(/[_-]/g, " ").trim();
-  const hits = q
-    ? templates.filter((t) => `${t.name.replace(/[_-]/g, " ")} ${t.bodyText}`.toLowerCase().includes(q))
-    : templates;
-  return hits.slice(0, MAX_SHOWN);
+  return searchTemplates(templates, query).slice(0, MAX_SHOWN);
+}
+
+/// Every template whose name or text contains each typed word, in any order: "follow
+/// hair" finds hair_followup_2. Underscores and dashes in a name count as spaces. Shared
+/// with the template picker's search box, so both find the same things. Templates whose
+/// NAME matches come first: "pc" should list pc_* before a text that says "upcoming".
+export function searchTemplates(templates: WhatsAppTemplate[], query: string): WhatsAppTemplate[] {
+  const words = query.toLowerCase().replace(/[_-]/g, " ").split(/\s+/).filter(Boolean);
+  if (!words.length) return templates;
+  const name = (t: WhatsAppTemplate) => t.name.replace(/[_-]/g, " ").toLowerCase();
+  const byName: WhatsAppTemplate[] = [];
+  const byText: WhatsAppTemplate[] = [];
+  for (const t of templates) {
+    if (words.every((w) => name(t).includes(w))) byName.push(t);
+    else if (words.every((w) => `${name(t)} ${t.category} ${t.bodyText}`.toLowerCase().includes(w))) byText.push(t);
+  }
+  return [...byName, ...byText];
 }
 
 export function TemplateSlashMenu({
