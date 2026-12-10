@@ -7,6 +7,21 @@ Format: newest first.
 
 ---
 
+## 2026-12-10 — Search box in the WhatsApp template picker
+
+Merge `83a3ddc` (commit `6b842bf`). No migration, no new settings. Flow doc updated:
+**[06-whatsapp-messaging.md](flows/06-whatsapp-messaging.md)**.
+
+- **Send template** on the lead page opens on a search box over the template list instead
+  of a dropdown. Each entry shows the name, language and opening text. Every typed word must
+  appear in the name, category or text, in any order; name matches are listed first; Enter
+  picks the top match.
+- The "/" quick-reply menu in the composer uses the same search.
+- A template approved in more than one language now sends the language picked; it used to
+  send whichever came first.
+
+---
+
 ## 2026-12-03 — Module 3.4: billing, invoicing, packages and payments (phases 1–7)
 
 Merge of commits `0d63099`, `9052709`, `833fa88`, `f7ae380`, `0d54589`, `512817d`,
