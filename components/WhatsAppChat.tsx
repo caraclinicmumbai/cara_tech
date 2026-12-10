@@ -501,11 +501,19 @@ export function WhatsAppChat({
   );
 }
 
+/// What each kind of template file header asks the agent for.
+const HEADER_FILES: Record<string, { label: string; accept: string }> = {
+  DOCUMENT: { label: "PDF", accept: ".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt" },
+  IMAGE: { label: "Photo", accept: "image/jpeg,image/png,.jpg,.jpeg,.png" },
+  VIDEO: { label: "Video", accept: "video/mp4,video/3gpp,.mp4,.3gp" },
+};
+
 // Re-open a closed 24h window by sending an APPROVED template. Templates are
 // fetched lazily (only when the agent opens the picker), and a search box narrows the
 // list by name or message text, since a clinic soon has too many to scroll. Body variables are
 // pre-filled from the lead — the patient's name, treatment, clinic, rep — and
-// the preview shows the exact message that will land on their phone.
+// the preview shows the exact message that will land on their phone. A template whose
+// header is a file (a brochure PDF, a photo) asks for that file before it can be sent.
 function TemplatePicker({
   leadId,
   leadContext,
@@ -516,12 +524,12 @@ function TemplatePicker({
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [templates, setTemplates] = useState<WhatsAppTemplate[] | null>(null);
-  /// Approved templates that carry a file header, so they're not offered here.
-  const [hiddenMedia, setHiddenMedia] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   /// "name:language" — one template name can be approved in several languages.
   const [selected, setSelected] = useState("");
   const [query, setQuery] = useState("");
+  /// The file a media-header template sends, picked by the agent.
+  const [file, setFile] = useState<File | null>(null);
   const [params, setParams] = useState<string[]>([]);
   const [sources, setSources] = useState<ParamSource[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -536,14 +544,7 @@ function TemplatePicker({
     if (templates) return;
     setLoading(true);
     try {
-      // A template whose header is an image/video/document can't go out from here:
-      // the composer has no file to attach, and Meta refuses it ("Format mismatch,
-      // expected DOCUMENT, received UNKNOWN"). Those have their own send paths —
-      // a quote PDF goes from the lead's Quotes panel, which uploads the file first.
-      const all = await listWhatsAppTemplates();
-      const sendable = all.filter((t) => !t.requiresMedia);
-      setTemplates(sendable);
-      setHiddenMedia(all.filter((t) => t.requiresMedia).map((t) => t.name));
+      setTemplates(await listWhatsAppTemplates());
     } catch {
       setTemplates([]);
       setError("Couldn't load templates");
@@ -554,6 +555,7 @@ function TemplatePicker({
 
   function pick(t: WhatsAppTemplate | undefined) {
     setSelected(t ? keyOf(t) : "");
+    setFile(null);
     if (!t) {
       setParams([]);
       setSources([]);
@@ -573,15 +575,35 @@ function TemplatePicker({
   }
 
   const missing = params.some((p) => !p.trim());
+  const header = current?.requiresMedia ? HEADER_FILES[current.headerFormat ?? ""] : undefined;
+
+  // Meta refuses a file-header template without its file ("Format mismatch, expected
+  // DOCUMENT, received UNKNOWN"), so it goes with the file through its own route.
+  async function sendWithFile(t: WhatsAppTemplate): Promise<{ ok: boolean; error?: string }> {
+    if (!file) return { ok: false, error: "Attach the file this template sends" };
+    const form = new FormData();
+    form.append("file", file);
+    form.append("name", t.name);
+    form.append("language", t.language);
+    form.append("params", JSON.stringify(params));
+    try {
+      const res = await fetch(`/api/leads/${leadId}/whatsapp/template-media`, { method: "POST", body: form });
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      return res.ok ? { ok: true } : { ok: false, error: body.error ?? "Failed to send template" };
+    } catch {
+      return { ok: false, error: "Couldn't reach the server" };
+    }
+  }
 
   function sendTemplate() {
     if (!current) return;
     setError(null);
     startTransition(async () => {
-      const res = await sendLeadWhatsAppTemplate(leadId, current.name, current.language, params);
+      const res = current.requiresMedia ? await sendWithFile(current) : await sendLeadWhatsAppTemplate(leadId, current.name, current.language, params);
       if (res.ok) {
         setOpen(false);
         setSelected("");
+        setFile(null);
         setQuery("");
         setParams([]);
         setSources([]);
@@ -652,6 +674,11 @@ function TemplatePicker({
                     <span className="block text-sm font-medium">
                       {on ? "✓ " : ""}
                       {t.name} <span className="font-normal text-cara-muted">({t.language})</span>
+                      {t.requiresMedia && (
+                        <span className="ml-1.5 rounded bg-black/5 px-1.5 py-0.5 text-[10px] font-normal text-cara-muted dark:bg-white/10">
+                          {`📎 ${HEADER_FILES[t.headerFormat ?? ""]?.label ?? "file"}`}
+                        </span>
+                      )}
                     </span>
                     <span className="block truncate text-xs text-cara-muted">{t.bodyText}</span>
                   </button>
@@ -693,17 +720,23 @@ function TemplatePicker({
               )}
             </>
           )}
-          {hiddenMedia.length > 0 && (
-            <p className="text-[11px] text-black/45 dark:text-white/45">
-              {`Not listed: ${hiddenMedia.join(", ")} — ${
-                hiddenMedia.length === 1 ? "it attaches a file, so it goes" : "they attach a file, so they go"
-              } out from the lead's Quotes panel instead.`}
-            </p>
+          {current && header && (
+            <label className="block space-y-0.5">
+              <span className="text-[11px] text-black/45 dark:text-white/45">
+                {`This template sends ${header.label === "PDF" ? "a PDF" : `a ${header.label.toLowerCase()}`} with the message. Choose the file:`}
+              </span>
+              <input
+                type="file"
+                accept={header.accept}
+                onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                className="block w-full text-sm"
+              />
+            </label>
           )}
           <div className="flex gap-2">
             <button
               onClick={sendTemplate}
-              disabled={pending || !current || missing}
+              disabled={pending || !current || missing || (!!header && !file)}
               className="rounded bg-foreground px-4 py-2 text-sm font-medium text-background disabled:opacity-50"
             >
               {pending ? "Sending…" : "Send template"}
