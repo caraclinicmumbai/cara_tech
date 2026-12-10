@@ -8,7 +8,7 @@ import {
   sendLeadWhatsAppTemplate,
 } from "@/app/(dashboard)/leads/actions";
 import type { WhatsAppTemplate } from "@/lib/whatsappTemplates";
-import { TemplateSlashMenu, matchTemplates, slashTokenAt } from "@/components/TemplateSlashMenu";
+import { TemplateSlashMenu, matchTemplates, searchTemplates, slashTokenAt } from "@/components/TemplateSlashMenu";
 import {
   suggestTemplateParams,
   previewTemplate,
@@ -502,7 +502,8 @@ export function WhatsAppChat({
 }
 
 // Re-open a closed 24h window by sending an APPROVED template. Templates are
-// fetched lazily (only when the agent opens the picker). Body variables are
+// fetched lazily (only when the agent opens the picker), and a search box narrows the
+// list by name or message text, since a clinic soon has too many to scroll. Body variables are
 // pre-filled from the lead — the patient's name, treatment, clinic, rep — and
 // the preview shows the exact message that will land on their phone.
 function TemplatePicker({
@@ -518,13 +519,17 @@ function TemplatePicker({
   /// Approved templates that carry a file header, so they're not offered here.
   const [hiddenMedia, setHiddenMedia] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
+  /// "name:language" — one template name can be approved in several languages.
   const [selected, setSelected] = useState("");
+  const [query, setQuery] = useState("");
   const [params, setParams] = useState<string[]>([]);
   const [sources, setSources] = useState<ParamSource[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
-  const current = templates?.find((t) => t.name === selected);
+  const keyOf = (t: WhatsAppTemplate) => `${t.name}:${t.language}`;
+  const current = templates?.find((t) => keyOf(t) === selected);
+  const shown = templates ? searchTemplates(templates, query) : [];
 
   async function openPicker() {
     setOpen(true);
@@ -547,9 +552,8 @@ function TemplatePicker({
     }
   }
 
-  function pick(name: string) {
-    setSelected(name);
-    const t = templates?.find((x) => x.name === name);
+  function pick(t: WhatsAppTemplate | undefined) {
+    setSelected(t ? keyOf(t) : "");
     if (!t) {
       setParams([]);
       setSources([]);
@@ -578,6 +582,7 @@ function TemplatePicker({
       if (res.ok) {
         setOpen(false);
         setSelected("");
+        setQuery("");
         setParams([]);
         setSources([]);
         router.refresh();
@@ -609,18 +614,51 @@ function TemplatePicker({
         <p className="text-sm text-black/50 dark:text-white/50">Loading templates…</p>
       ) : templates && templates.length > 0 ? (
         <>
-          <select
-            value={selected}
-            onChange={(e) => pick(e.target.value)}
-            className="cara-select"
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              // Enter takes the top match, so a known template is two keystrokes away.
+              if (e.key === "Enter" && shown.length) {
+                e.preventDefault();
+                pick(shown[0]);
+              }
+            }}
+            placeholder={`Search ${templates.length} templates by name or text…`}
+            aria-label="Search templates"
+            autoFocus
+            className="cara-input"
+          />
+          <div
+            role="listbox"
+            aria-label="Approved templates"
+            className="max-h-60 overflow-auto rounded border border-black/15 dark:border-white/20"
           >
-            <option value="">Select a template…</option>
-            {templates.map((t) => (
-              <option key={`${t.name}:${t.language}`} value={t.name}>
-                {t.name} ({t.language})
-              </option>
-            ))}
-          </select>
+            {shown.length === 0 ? (
+              <p className="px-3 py-2 text-sm text-cara-muted">{`No template matches "${query.trim()}".`}</p>
+            ) : (
+              shown.map((t) => {
+                const on = keyOf(t) === selected;
+                return (
+                  <button
+                    key={keyOf(t)}
+                    type="button"
+                    role="option"
+                    aria-selected={on}
+                    onClick={() => pick(on ? undefined : t)}
+                    className={`block w-full border-b border-black/5 px-3 py-2 text-left last:border-b-0 hover:bg-black/5 dark:border-white/10 dark:hover:bg-white/10 ${on ? "bg-black/5 dark:bg-white/10" : ""}`}
+                  >
+                    <span className="block text-sm font-medium">
+                      {on ? "✓ " : ""}
+                      {t.name} <span className="font-normal text-cara-muted">({t.language})</span>
+                    </span>
+                    <span className="block truncate text-xs text-cara-muted">{t.bodyText}</span>
+                  </button>
+                );
+              })
+            )}
+          </div>
           {current && (
             <>
               <div className="rounded bg-black/5 px-3 py-2 dark:bg-white/10">
