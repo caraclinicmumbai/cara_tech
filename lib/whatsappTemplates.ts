@@ -423,9 +423,11 @@ export async function resolveQuoteDocTemplate(): Promise<{ name: string; lang: s
   );
   if (docTemplates.length === 0) return null;
   if (docTemplates.length > 1) {
-    // Ambiguous: pick deterministically (name order) and say so, rather than
-    // silently sending whichever the Graph API happened to list first.
-    const chosen = [...docTemplates].sort((a, b) => a.name.localeCompare(b.name))[0];
+    // Ambiguous: prefer one named for quotes (a brochure template has a document header
+    // too, and must never carry a quote), then pick deterministically by name and say
+    // so, rather than silently sending whichever the Graph API happened to list first.
+    const named = docTemplates.filter((t) => /quote/i.test(t.name));
+    const chosen = [...(named.length ? named : docTemplates)].sort((a, b) => a.name.localeCompare(b.name))[0];
     logger.warn(
       `Several approved document templates (${docTemplates.map((t) => t.name).join(", ")}) — using "${chosen.name}". Set QUOTE_DOC_TEMPLATE_NAME to choose.`,
     );

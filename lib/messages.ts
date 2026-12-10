@@ -468,7 +468,11 @@ export async function sendLeadTemplate(
   templateName: string,
   languageCode = "en_US",
   components?: unknown[],
-  opts: SendOpts = {},
+  opts: SendOpts & {
+    /// The file a media-header template carries (already uploaded to Meta, and named in
+    /// `components`), logged so the thread can open it like any attachment.
+    headerMediaId?: string;
+  } = {},
 ): Promise<{ ok: true; message: Message } | { ok: false; error: string }> {
   const lead = await prisma.lead.findUnique({ where: { id: leadId } });
   if (!lead) return { ok: false, error: "Lead not found" };
@@ -501,6 +505,7 @@ export async function sendLeadTemplate(
     type: "template",
     body: rendered ?? `[template] ${templateName}`,
     templateName,
+    mediaId: opts.headerMediaId,
     status: res.ok ? "sent" : "failed",
     error: res.ok ? undefined : res.error,
     automated: opts.automated ?? true,
