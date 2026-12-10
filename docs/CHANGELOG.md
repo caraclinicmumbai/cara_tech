@@ -7,6 +7,24 @@ Format: newest first.
 
 ---
 
+## 2026-12-10 — WhatsApp picker sends file templates (brochure PDF, photo, video)
+
+Merge `a51202d` (commit `be7ffb5`). No migration, no new settings. Flow docs updated:
+**[06-whatsapp-messaging.md](flows/06-whatsapp-messaging.md)**,
+**[10-quote-lifecycle.md](flows/10-quote-lifecycle.md)**.
+
+- Templates whose header is a file (e.g. `pc_services_brochure`) were left out of the lead
+  page's template picker, so they couldn't be sent at all. They're now listed with a 📎 PDF /
+  Photo / Video tag; picking one asks for the file, and Send waits for it.
+- New route `POST /api/leads/[id]/whatsapp/template-media` checks the template and the file's
+  kind, uploads the file to Meta, sends the template with it in the header, and logs the
+  message with its media id so the thread can open the file.
+- The Quotes panel's automatic choice of document template (when `QUOTE_DOC_TEMPLATE_NAME` is
+  unset, as in production) now prefers one named for quotes, so a quote can't go out under
+  the brochure template, which sorts first by name.
+
+---
+
 ## 2026-12-10 — Search box in the WhatsApp template picker
 
 Merge `83a3ddc` (commit `6b842bf`). No migration, no new settings. Flow doc updated:
