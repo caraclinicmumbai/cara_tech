@@ -145,6 +145,16 @@ access** panel on the lead page.
   (`lead.access.grant.bulk` / `.revoke.bulk`). Above 100 only the summary is written, so the
   lead's ownership history won't list that grant, though the panel's active grants will. A
   grant covers the leads that exist at that moment, not future ones.
+- **Bulk handover** (`leads.handover.bulk` — telecalling head, branch manager, sales head,
+  admin; leads table): same selection as bulk access (ticked rows, or "Select all N leads"
+  for the current filters, re-read through the actor's scope), then **Hand over** to one
+  counsellor (`bulkHandoverAction` → `bulkHandoverLeads`). Same rules as a single handover:
+  the receiver must be assignable, any lead owned in another branch makes a written reason
+  mandatory, and each lead's pending follow-ups move from its own previous owner. Leads the
+  receiver already owns are skipped. **Every moved lead gets its own `lead.handover` audit
+  row** (`meta.bulk: true`), so ownership history and "handed over to X" work exactly as for
+  one lead, plus one `lead.handover.bulk` summary. At most 1,000 leads per run — narrow the
+  filters and repeat for more. The receiver gets one bell and one Slack DM.
 - **Removing a rep** (Users → Sales reps → Remove, `removeRep` in `lib/salesReps.ts`):
   their leads, open quotes and pending follow-ups go to a colleague you pick (must be
   assignable), in one transaction; each lead gets a `lead.handover` audit entry

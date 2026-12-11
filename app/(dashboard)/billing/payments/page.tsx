@@ -4,6 +4,7 @@ import { can } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { istDateKey, formatIst } from "@/lib/datetime";
 import { paymentQueue, MODE_LABELS, BASIS_LABELS } from "@/lib/billing/payments";
+import { invoicesForPayments } from "@/lib/billing/unbilled";
 import { VerifyTransfer, VerifyDo } from "@/components/billing/PaymentReview";
 
 export const dynamic = "force-dynamic";
@@ -29,6 +30,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
   const q = typeof sp.q === "string" ? sp.q.trim() : "";
   const canVerify = can(user.role, "billing.payment.verify");
   const canVerifyDo = can(user.role, "billing.emi.verify");
+  const canSell = can(user.role, "billing.bill");
   const today = istDateKey(new Date());
 
   const digits = q.replace(/\D/g, "");
@@ -46,6 +48,8 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
       : Promise.resolve([]),
     paymentQueue(),
   ]);
+  // A payment alone has no invoice number; show the one its money went to, if any.
+  const invoicedBy = await invoicesForPayments(queue.recent.map((p) => p.id));
 
   return (
     <div className="space-y-6">
@@ -54,6 +58,15 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
         <h1 className="cara-title">Payments</h1>
         <p className="cara-note">Find the patient to take a payment, an advance or an EMI DO. Accounts verifies transfers and DOs below.</p>
       </div>
+
+      {canSell && (
+        <div className="cara-callout cara-callout-info flex flex-wrap items-center justify-between gap-3 text-sm">
+          <span>Selling a service or package? New sale adds the items, takes the payment and issues the invoice on one screen.</span>
+          <Link href="/billing/pos" className="cara-btn cara-btn-primary">
+            New sale
+          </Link>
+        </div>
+      )}
 
       <div className="cara-card space-y-3 p-5">
         <form action="/billing/payments" className="flex gap-2">
@@ -190,6 +203,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
               <th>For</th>
               <th>Status</th>
               <th>Confirmed by</th>
+              <th>Invoice</th>
             </tr>
           </thead>
           <tbody>
@@ -206,6 +220,22 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
                 <td>{p.purpose === "advance" ? "Advance" : "Bill"}</td>
                 <td>{p.status}</td>
                 <td className="text-xs">{p.basis ? BASIS_LABELS[p.basis] : p.rejectedReason ?? "—"}</td>
+                <td className="whitespace-nowrap text-xs">
+                  {(invoicedBy.get(p.id) ?? []).map((i) => (
+                    <Link key={i.id} href={`/billing/invoices/${i.id}`} className="mr-2 font-mono underline">
+                      {i.number}
+                    </Link>
+                  ))}
+                  {!invoicedBy.get(p.id)?.length &&
+                    p.status === "confirmed" &&
+                    (canSell ? (
+                      <Link href={`/billing/pos?lead=${p.leadId}`} className="underline">
+                        not billed yet — make the bill
+                      </Link>
+                    ) : (
+                      <span className="cara-note">not billed yet</span>
+                    ))}
+                </td>
               </tr>
             ))}
           </tbody>

@@ -89,6 +89,8 @@ const NEW_CAPABILITIES: Capability[] = [
   "billing.transfer.execute",
   "billing.merge.review",
   "billing.invoice.send",
+  // Bulk lead handover, 2026-12-11.
+  "leads.handover.bulk",
 ];
 
 /// Every capability that now gates a top-level route. A customised role missing one of

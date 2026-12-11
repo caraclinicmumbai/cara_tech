@@ -462,6 +462,9 @@ export type BillView = {
   needsApproval: boolean;
   approved: { by: string; reason: string } | null;
   blockers: string[];
+  /// The blockers that aren't about money (what's chosen to pay, what's left to pay) —
+  /// the POS clears these before taking a payment, then pays and issues in one go.
+  otherBlockers: string[];
   invoiceId: string | null;
   /// For a replacement bill: the cancelled invoice and its restricted held money.
   correction: { id: string; invoiceId: string; invoiceNumber: string; held: string; applied: string; residual: string } | null;
@@ -596,8 +599,11 @@ export async function loadBill(previewId: string): Promise<BillView | null> {
     for (const l of lines) if (l.stockTracked && !l.packageGroup && !l.stockConfirmed) blockers.push("Confirm each stocked product is in hand to supply");
     if (needsApproval && !approval) blockers.push(`A discount goes beyond ${limitPct}% of the approved price — needs approval from someone else`);
     if (!entity.invoicePrefix) blockers.push(`${entity.code} has no invoice prefix yet — set it under Billing entities`);
-    for (const f of funding) if (new D(f.amount).greaterThan(f.available)) blockers.push(`Only ${rupees(f.available)} is available on ${f.label}`);
     if (correction && correction.status !== "approved") blockers.push("The cancellation of the original invoice isn't approved");
+  }
+  const otherBlockers = [...new Set(blockers)];
+  if (p.status === "draft") {
+    for (const f of funding) if (new D(f.amount).greaterThan(f.available)) blockers.push(`Only ${rupees(f.available)} is available on ${f.label}`);
     if (calc) {
       const diff = total.minus(fundedTotal);
       if (diff.greaterThan(0)) blockers.push(`${rupees(diff)} still to be paid`);
@@ -627,6 +633,7 @@ export async function loadBill(previewId: string): Promise<BillView | null> {
     needsApproval,
     approved: approval ? { by: approvedBy ?? "approver", reason: approval.reason } : null,
     blockers: [...new Set(blockers)],
+    otherBlockers,
     notes,
     invoiceId: p.invoice?.id ?? null,
     correction: correction

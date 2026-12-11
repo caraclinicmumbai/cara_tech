@@ -2049,6 +2049,88 @@ async function launchChecks() {
       assert.equal(calls, 1);
     });
 
+    const posMod = await import("../lib/billing/pos");
+    const unb = await import("../lib/billing/unbilled");
+    const posBill = async (k: string, qty = "1") => {
+      const L = await lead(k);
+      const b = await bills.createBill({ leadId: L.id, branchId: brMh.id, actor: desk });
+      await bills.addLine({ previewId: b.id, itemId: unit, quantity: qty, actor: desk });
+      return { L, b, v: (await bills.loadBill(b.id))! };
+    };
+
+    await check("POS: cash + card split takes the money and issues the invoice in one step; a retry changes nothing", async () => {
+      const { L, b, v } = await posBill("POS split", "3");
+      assert.equal(v.calc!.grandTotal, "3000.00");
+      const op = key();
+      const input = {
+        previewId: b.id, expectedHash: v.calc!.hash, operationKey: op, existing: [],
+        tenders: [{ mode: "card_pos" as const, amount: "2000", reference: key(), posSuccessful: true }, { mode: "cash" as const, amount: "1000" }],
+        actor: desk,
+      };
+      const r = await posMod.checkout(input);
+      assert.equal(r.status, "issued");
+      const again = await posMod.checkout(input);
+      assert.equal(again.status === "issued" && again.invoiceId, r.status === "issued" && r.invoiceId, "a retry returns the same invoice");
+      assert.equal(await prisma.paymentSource.count({ where: { leadId: L.id } }), 2, "each payment recorded once");
+      const inv = await prisma.billingInvoice.findFirstOrThrow({ where: { leadId: L.id } });
+      assert.equal(inv.grandTotal.toFixed(2), "3000.00");
+      const srcs = await prisma.paymentSource.findMany({ where: { leadId: L.id }, select: { id: true } });
+      const linked = await unb.invoicesForPayments(srcs.map((s) => s.id));
+      assert.ok(srcs.every((s) => linked.get(s.id)?.[0]?.number === inv.number), "each payment shows the invoice it paid for");
+      assert.equal((await unb.unbilledMoney(1000)).some((u) => u.leadId === L.id), false, "nothing left unbilled");
+    });
+
+    await check("POS: refuses before taking money — short, over, unapproved discount, or a card not shown Successful", async () => {
+      const { L, b, v } = await posBill("POS refuse");
+      const base = { previewId: b.id, expectedHash: v.calc!.hash, existing: [], actor: desk };
+      await assert.rejects(posMod.checkout({ ...base, operationKey: key(), tenders: [{ mode: "cash", amount: "900" }] }), /₹100.00 still to pay/);
+      await assert.rejects(posMod.checkout({ ...base, operationKey: key(), tenders: [{ mode: "cash", amount: "1100" }] }), /more than the bill/);
+      await assert.rejects(posMod.checkout({ ...base, operationKey: key(), tenders: [{ mode: "card_pos", amount: "1000", reference: "R1", posSuccessful: false }] }), /Successful/);
+      const line = await prisma.billingPreviewLine.findFirstOrThrow({ where: { previewId: b.id } });
+      await bills.updateLine(line.id, { discountType: "percent", discountValue: "50" }, desk);
+      const v2 = (await bills.loadBill(b.id))!;
+      await assert.rejects(posMod.checkout({ ...base, expectedHash: v2.calc!.hash, operationKey: key(), tenders: [{ mode: "cash", amount: "500" }] }), /needs approval/);
+      await assert.rejects(posMod.checkout({ ...base, operationKey: key(), tenders: [{ mode: "cash", amount: "500" }] }), /changed since you reviewed/);
+      assert.equal(await prisma.paymentSource.count({ where: { leadId: L.id } }), 0, "no money recorded by a refused checkout");
+    });
+
+    await check("POS: uses the patient's prepaid first; a UPI waits for Accounts, then the same screen issues the invoice", async () => {
+      const { L, b, v } = await posBill("POS upi", "2");
+      await pos(L.id, "500");
+      const v1 = (await bills.loadBill(b.id))!;
+      const rec = v1.options.find((o) => o.kind === "prepaid")!;
+      assert.equal(rec.available, "500.00");
+      const r = await posMod.checkout({
+        previewId: b.id, expectedHash: v.calc!.hash, operationKey: key(),
+        existing: [{ kind: "prepaid", recordId: rec.id, amount: "500" }],
+        tenders: [{ mode: "upi", amount: "1500", reference: key() }],
+        actor: desk,
+      });
+      assert.equal(r.status, "awaiting_verification");
+      assert.equal(await prisma.billingInvoice.count({ where: { leadId: L.id } }), 0, "an unverified transfer can't pay a bill");
+      const upi = await prisma.paymentSource.findFirstOrThrow({ where: { leadId: L.id, mode: "upi" } });
+      await pay.verifyBankPayment({ paymentId: upi.id, receivedDate: today, actor: acct });
+      const v2 = (await bills.loadBill(b.id))!;
+      const portion = v2.options.find((o) => o.kind === "direct")!;
+      assert.equal(portion.available, "1500.00");
+      const done = await posMod.checkout({
+        previewId: b.id, expectedHash: v2.calc!.hash, operationKey: key(),
+        existing: [{ kind: "prepaid", recordId: rec.id, amount: "500" }, { kind: "direct", portionId: portion.id, amount: "1500" }],
+        tenders: [],
+        actor: desk,
+      });
+      assert.equal(done.status, "issued");
+      assert.equal(await avail(L.id, mh), "0.00");
+    });
+
+    await check("Paid, not yet invoiced: a bill payment with no bill shows up, with the amount left", async () => {
+      const L = await lead("Unbilled");
+      await pay.recordPayment({ idempotencyKey: key(), leadId: L.id, branchId: brMh.id, mode: "cash", purpose: "direct", amount: "750", payerName: "P", actor });
+      const row = (await unb.unbilledMoney(1000)).find((u) => u.leadId === L.id);
+      assert.equal(row?.forBill, "750.00");
+      assert.equal(row?.entityCode, "ZZLC-MH");
+    });
+
     await check("NFR: the ledger health check finds nothing wrong after all of the above", async () => {
       const r = await health.checkLedger();
       assert.deepEqual(r.problems, []);

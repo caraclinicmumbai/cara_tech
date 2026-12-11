@@ -142,6 +142,11 @@ export default async function PatientMoneyPage({ params }: { params: Promise<{ l
               </>
             )}
           </p>
+          {canBill && (
+            <Link href={`/billing/pos?lead=${leadId}`} className="cara-btn cara-btn-primary mt-2 inline-block">
+              New sale — add services &amp; take payment
+            </Link>
+          )}
         </div>
         <div className="flex flex-wrap gap-3">
           {money.availableByEntity.length === 0 ? (

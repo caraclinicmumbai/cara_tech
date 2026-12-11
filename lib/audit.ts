@@ -290,6 +290,7 @@ export function actionLabel(action: string): string {
     "lead.consent.change": "Consent changed",
     "lead.assign": "Assigned",
     "lead.handover": "Handover",
+    "lead.handover.bulk": "Handover (bulk)",
     "lead.access.grant": "Access granted",
     "lead.access.revoke": "Access revoked",
     "lead.access.grant.bulk": "Access granted (bulk)",
@@ -314,6 +315,11 @@ export function actionLabel(action: string): string {
     "lead.restore": "Restored",
     "lead.permanentDelete": "Permanently deleted",
     "lead.export": "Data export",
+    "audit.export": "Audit log export",
+    "record.view": "Record viewed",
+    "auth.login": "Logged in",
+    "auth.login.failed": "Failed login",
+    "auth.logout": "Logged out",
     "role.permissions.change": "Role permissions changed",
     "role.permissions.reset": "Role permissions reset",
     "presence.change": "Status changed",
@@ -339,7 +345,16 @@ export function actionLabel(action: string): string {
     "series.step.retarget": "Plan session re-targeted",
     "series.step.waive": "Plan session waived",
   };
-  return map[action] ?? action;
+  return map[action] ?? fallbackLabel(action);
+}
+
+/// "billing.payment.record" → "Billing: payment record" — readable for codes without a label.
+function fallbackLabel(action: string): string {
+  const [area, ...rest] = action.split(".");
+  const words = rest.join(" ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+  if (area === "lead") return words ? words.charAt(0).toUpperCase() + words.slice(1) : action;
+  const head = area.charAt(0).toUpperCase() + area.slice(1);
+  return words ? `${head}: ${words}` : head;
 }
 
 // ── Integrity verification ───────────────────────────────────────────────────

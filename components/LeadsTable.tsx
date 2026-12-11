@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { saveLeadListHref, saveLeadQueue } from "@/lib/leadQueue";
 import { BulkAccessBar } from "@/components/BulkAccessBar";
+import { BulkHandoverBar } from "@/components/BulkHandoverBar";
 import { leadListFiltered, leadListQuery, type LeadListFilters } from "@/lib/leadList";
 import { useCallback, useMemo, useRef, useState, useTransition, type CSSProperties, type ReactNode } from "react";
 import { StageSelect } from "@/components/StageSelect";
@@ -190,6 +191,8 @@ export function LeadsTable({
   canRemark = false,
   canGrant = false,
   grantees = [],
+  canBulkHandover = false,
+  handoverReps = [],
 }: {
   leads: LeadRow[];
   /// The filters the server applied to produce `leads`.
@@ -205,7 +208,12 @@ export function LeadsTable({
   /// May grant colleagues access to many leads at once, and who to.
   canGrant?: boolean;
   grantees?: { id: string; label: string }[];
+  /// May hand many leads to one counsellor at once, and to whom.
+  canBulkHandover?: boolean;
+  handoverReps?: { id: string; label: string }[];
 }) {
+  // Ticking rows serves both bulk tools.
+  const canSelect = canGrant || canBulkHandover;
   const router = useRouter();
   const [loading, startTransition] = useTransition();
   /// What's typed into the search box and the "contains" filters. Kept here rather than
@@ -654,7 +662,7 @@ export function LeadsTable({
         </div>
       </div>
 
-      {canGrant && (
+      {canSelect && (
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <button
             type="button"
@@ -665,10 +673,23 @@ export function LeadsTable({
               ? "Back to ticked leads only"
               : `Select all ${total.toLocaleString("en-IN")} leads${anyActive ? " matching these filters" : ""}`}
           </button>
-          {(allMatching || ticked.size > 0) && (
+          {canGrant && (allMatching || ticked.size > 0) && (
             <BulkAccessBar
               count={allMatching ? total : ticked.size}
               grantees={grantees}
+              scopeLabel={allMatching ? (filterLabel.replace(/(^| · )page \d+ of \d+$/, "") || "All leads") : `${ticked.size} selected lead${ticked.size === 1 ? "" : "s"}`}
+              target={allMatching ? { query: leadListQuery({ ...filters, page: 1 }) } : { leadIds: Array.from(ticked) }}
+              onDone={() => {
+                setTicked(new Set());
+                setAllMatching(false);
+                router.refresh();
+              }}
+            />
+          )}
+          {canBulkHandover && (allMatching || ticked.size > 0) && (
+            <BulkHandoverBar
+              count={allMatching ? total : ticked.size}
+              reps={handoverReps}
               scopeLabel={allMatching ? (filterLabel.replace(/(^| · )page \d+ of \d+$/, "") || "All leads") : `${ticked.size} selected lead${ticked.size === 1 ? "" : "s"}`}
               target={allMatching ? { query: leadListQuery({ ...filters, page: 1 }) } : { leadIds: Array.from(ticked) }}
               onDone={() => {
@@ -704,7 +725,7 @@ export function LeadsTable({
                   }`}
                 >
                   <div className="flex items-center gap-1">
-                    {canGrant && i === 0 && (
+                    {canSelect && i === 0 && (
                       <input
                         type="checkbox"
                         aria-label="Select every lead on this page"
@@ -762,7 +783,7 @@ export function LeadsTable({
                         : ""
                     }`}
                   >
-                    {canGrant && i === 0 && (
+                    {canSelect && i === 0 && (
                       <input
                         type="checkbox"
                         aria-label={`Select ${lead.name}`}

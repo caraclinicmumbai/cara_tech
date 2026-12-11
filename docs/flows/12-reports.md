@@ -188,6 +188,17 @@ names. Dates and times are IST.
 Leads brought over from the previous CRM have no calls in Cara, so their call columns are
 empty; what the old CRM knew about their calls is in their remarks.
 
+## Audit log (`/audit`, `audit.view`)
+
+Every audited event with the **lead it concerns** — events filed against a quote,
+appointment, bill or invoice are resolved back to their lead (`lib/auditReport.ts`).
+Columns: when (IST), action, lead (linked), phone, stage, owner, branch, field, change,
+reason, done by (name + email), IP and device, record. Filters: event type, **patient name
+or phone** (also matches their quotes, appointments, bills and invoices), done by, dates.
+The screen shows the latest 300; **Export CSV** downloads every matching row (up to
+50,000) with the same columns plus raw ids, and is itself logged (`audit.export`).
+Unlabelled event codes read as "Billing: payment record" rather than the raw code.
+
 ## Where the code lives
 
 | Piece | File |

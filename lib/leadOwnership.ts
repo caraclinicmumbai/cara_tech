@@ -114,6 +114,102 @@ export async function handoverLead(input: {
   return { crossBranch, toRepName: toRep.name };
 }
 
+/// Most leads one bulk handover moves. Every lead gets its own audit row (the lead page's
+/// ownership history and "handed over to X" read them), so a run stays bounded.
+export const BULK_HANDOVER_MAX = 1000;
+
+/// Hand many leads to one counsellor at once — someone leaving, or rebalancing a team.
+/// Managers/admin only (the action layer gates leads.handover.bulk). Same rules as a single
+/// handover: the counsellor must be able to take leads, a cross-branch move needs a written
+/// reason, pending follow-ups move with each lead, and each lead's history records it.
+/// Leads the counsellor already owns are skipped. The new owner gets ONE notification.
+export async function bulkHandoverLeads(input: {
+  leadIds: string[];
+  toRepId: string;
+  reason?: string | null;
+  /// In words, for the audit trail and the bell ("Source: Facebook" / "42 selected leads").
+  scopeLabel: string;
+  actor: { id?: string; email?: string | null; salesRepId?: string | null };
+}): Promise<{ moved: number; skipped: number; crossBranch: number; toRepName: string }> {
+  if (input.leadIds.length > BULK_HANDOVER_MAX) {
+    throw new OwnershipError(`At most ${BULK_HANDOVER_MAX.toLocaleString("en-IN")} leads at a time — narrow the filters and do it in batches`);
+  }
+  const toRep = await prisma.salesRep.findFirst({
+    where: { ...ASSIGNABLE_REP, id: input.toRepId },
+    select: { id: true, name: true, branchId: true, slackUserId: true, slackChannelId: true },
+  });
+  if (!toRep) throw new OwnershipError("That counsellor can't take leads (inactive, or no login)");
+
+  const leads = await prisma.lead.findMany({
+    where: { id: { in: input.leadIds } },
+    select: { id: true, assignedRepId: true, assignedRep: { select: { name: true, branchId: true } } },
+  });
+  const moving = leads.filter((l) => l.assignedRepId !== toRep.id);
+  const isCross = (l: (typeof leads)[number]) => !!l.assignedRep?.branchId && !!toRep.branchId && l.assignedRep.branchId !== toRep.branchId;
+  const crossBranch = moving.filter(isCross).length;
+  const reason = (input.reason ?? "").trim();
+  if (crossBranch && !reason) {
+    throw new OwnershipError(`${crossBranch} of these leads are owned in another branch — a written reason is required for a cross-branch handover`);
+  }
+
+  // Per previous owner, so each lead's pending follow-ups move from its own old owner.
+  const byOwner = new Map<string | null, string[]>();
+  for (const l of moving) byOwner.set(l.assignedRepId, [...(byOwner.get(l.assignedRepId) ?? []), l.id]);
+  const now = new Date();
+  const followUpsMoved = new Map<string | null, number>();
+  for (const [fromRepId, ids] of byOwner) {
+    const [, steps] = await prisma.$transaction([
+      prisma.lead.updateMany({ where: { id: { in: ids } }, data: { assignedRepId: toRep.id, assignedAt: now } }),
+      prisma.leadFollowUpStep.updateMany({
+        where: { leadId: { in: ids }, status: "pending", ownerKind: "rep", ownerRepId: fromRepId },
+        data: { ownerRepId: toRep.id },
+      }),
+    ]);
+    followUpsMoved.set(fromRepId, steps.count);
+  }
+
+  for (const l of moving) {
+    await writeAudit({
+      actorId: input.actor.id,
+      actorEmail: input.actor.email,
+      action: "lead.handover",
+      entityType: "lead",
+      entityId: l.id,
+      oldValue: l.assignedRep?.name ?? "Unassigned",
+      newValue: toRep.name,
+      reason: reason || null,
+      meta: { crossBranch: isCross(l), toRepId: toRep.id, fromRepId: l.assignedRepId, bulk: true },
+    });
+  }
+  await writeAudit({
+    actorId: input.actor.id,
+    actorEmail: input.actor.email,
+    action: "lead.handover.bulk",
+    entityType: "lead",
+    newValue: toRep.name,
+    reason: reason || null,
+    meta: {
+      toRepId: toRep.id,
+      moved: moving.length,
+      skipped: input.leadIds.length - moving.length,
+      crossBranch,
+      followUpsMoved: [...followUpsMoved.values()].reduce((a, b) => a + b, 0),
+      scope: input.scopeLabel,
+    },
+  });
+
+  if (moving.length > 0 && input.actor.salesRepId !== toRep.id) {
+    await notifyRep(toRep.id, {
+      kind: "handover",
+      title: `🔁 ${moving.length} lead${moving.length === 1 ? "" : "s"} handed to you`,
+      body: [input.scopeLabel, input.actor.email ? `by ${input.actor.email}` : null, reason || null].filter(Boolean).join(" · "),
+    });
+    await dm(repSlackTarget(toRep), `🔁 You've been handed ${moving.length} lead(s) (${input.scopeLabel})${reason ? ` — ${reason}` : ""}.`);
+  }
+  logger.info(`Bulk handover: ${moving.length} lead(s) to rep ${toRep.id} by ${input.actor.email ?? "?"} (${input.scopeLabel})`);
+  return { moved: moving.length, skipped: input.leadIds.length - moving.length, crossBranch, toRepName: toRep.name };
+}
+
 /// Grant a colleague temporary access to a lead (no ownership change), with an optional
 /// expiry. Recorded + Slack-DM'd. The action layer gates this to leads.grantAccess.
 export async function grantLeadAccess(input: {

@@ -2,9 +2,8 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { requireCapability } from "@/lib/authz";
 import { can } from "@/lib/rbac";
-import { prisma } from "@/lib/prisma";
 import { loadBill } from "@/lib/billing/bills";
-import { resolveItems } from "@/lib/billing/items";
+import { itemsOnSale } from "@/lib/billing/items";
 import { BillEditor, type ItemOption, type PackageOption } from "@/components/billing/BillEditor";
 import { packagesOnSale } from "@/lib/billing/packageMaster";
 
@@ -32,28 +31,7 @@ export default async function BillPage({
   let options: ItemOption[] = [];
   let packages: PackageOption[] = [];
   if (bill.status === "draft") {
-    packages = await packagesOnSale(bill.branchId);
-    const now = new Date();
-    const inForce = await prisma.billingItemVersion.findMany({
-      where: { status: "published", effectiveFrom: { lte: now }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }] },
-      select: { itemId: true },
-    });
-    const resolved = await resolveItems(inForce.map((v) => v.itemId), { branchId: bill.branchId, at: now });
-    options = [...resolved.values()]
-      .filter((r) => r.ok)
-      .map((r) => {
-        if (!r.ok) throw new Error("unreachable");
-        return {
-          id: r.line.itemId,
-          code: r.line.itemCode,
-          name: r.line.name,
-          price: String(r.line.unitPrice),
-          priceMode: String(r.line.priceMode),
-          unit: r.unit,
-          gstRate: String(r.line.gstRate),
-        };
-      })
-      .sort((a, b) => a.name.localeCompare(b.name));
+    [packages, options] = await Promise.all([packagesOnSale(bill.branchId), itemsOnSale(bill.branchId)]);
   }
 
   return (

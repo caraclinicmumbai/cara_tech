@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { getBoolSetting } from "@/lib/settings";
 import { PATIENT_FLAGS_ENABLED } from "@/lib/scheduling/toggles";
 import { prisma } from "@/lib/prisma";
+import { ASSIGNABLE_REP } from "@/lib/salesReps";
 import { LeadForm } from "@/components/LeadForm";
 import { LeadsTable, type LeadRow, type FilterOption } from "@/components/LeadsTable";
 import { getPipeline } from "@/lib/pipeline";
@@ -140,6 +141,12 @@ export default async function LeadsPage({
       })
     : [];
 
+  // Bulk handover (managers/admin): the counsellors who can take leads, as on the lead page.
+  const canBulkHandover = can(user!.role, "leads.handover.bulk");
+  const handoverReps = canBulkHandover
+    ? await prisma.salesRep.findMany({ where: ASSIGNABLE_REP, select: { id: true, name: true, branch: { select: { name: true } } }, orderBy: { name: "asc" } })
+    : [];
+
   const [scored, options, flagsOn] = await Promise.all([
     prisma.call.findMany({
       where: { leadId: { in: leads.map((l) => l.id) }, cqs: { not: null } },
@@ -237,6 +244,8 @@ export default async function LeadsPage({
           canRemark={can(role, "leads.comment")}
           grantees={grantees.map((u) => ({ id: u.id, label: u.name ? `${u.name} (${u.email})` : u.email }))}
           canGrant={canGrant}
+          canBulkHandover={canBulkHandover}
+          handoverReps={handoverReps.map((r) => ({ id: r.id, label: r.branch ? `${r.name} · ${r.branch.name}` : r.name }))}
         />
       </section>
     </div>

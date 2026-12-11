@@ -47,6 +47,7 @@ export default async function DashboardLayout({
         can(role, "leads.whatsapp") && { href: "/whatsapp", label: "WhatsApp", badge: waUnread },
         can(role, "quotes.view") && { href: "/quotes", label: "Open Quotes" },
         can(role, "postsales.view") && { href: "/post-sales", label: "Post-Sales" },
+        can(role, "billing.bill") && { href: "/billing/pos", label: "New sale" },
         can(role, "billing.prepaid.view") && { href: "/billing/payments", label: "Payments" },
         can(role, "billing.prepaid.view") && { href: "/billing/invoices", label: "Invoices" },
         can(role, "billing.package.view") && { href: "/billing/patient-packages", label: "Patient packages" },

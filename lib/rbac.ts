@@ -60,6 +60,8 @@ export const CAPABILITIES = [
   "leads.handover",
   // Grant a colleague temporary access to a lead without changing ownership. Managers/admin.
   "leads.grantAccess",
+  // Hand many leads over at once (someone leaving, rebalancing a team). Managers/admin.
+  "leads.handover.bulk",
   "leads.softDelete",
   "leads.restore",
   "leads.permanentDelete",
@@ -250,6 +252,7 @@ export const CAPABILITY_GROUPS: {
       { key: "leads.comment", label: "Add notes / comments" },
       { key: "leads.handover", label: "Hand over (transfer owner)" },
       { key: "leads.grantAccess", label: "Grant temporary access" },
+      { key: "leads.handover.bulk", label: "Bulk hand over (many leads at once)" },
       { key: "leads.softDelete", label: "Move to trash" },
       { key: "leads.restore", label: "Restore from trash" },
       { key: "leads.permanentDelete", label: "Permanently delete" },
@@ -453,6 +456,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "leads.comment",
     "leads.handover",
     "leads.grantAccess",
+    "leads.handover.bulk",
     "quotes.view",
     "quotes.manage",
     "quotes.convert",
@@ -490,6 +494,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "leads.comment",
     "leads.handover",
     "leads.grantAccess",
+    "leads.handover.bulk",
     "leads.softDelete",
     "leads.restore",
     "leads.export",
@@ -552,6 +557,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "leads.comment",
     "leads.handover",
     "leads.grantAccess",
+    "leads.handover.bulk",
     "leads.softDelete",
     "leads.restore",
     "leads.permanentDelete",
@@ -761,6 +767,7 @@ export function routeCapability(pathname: string): Capability | null {
   if (pathname.startsWith("/billing/reconcile")) return "billing.reconcile";
   if (pathname.startsWith("/billing/cash")) return "billing.cash";
   if (pathname.startsWith("/billing/reports")) return "billing.reports";
+  if (pathname.startsWith("/billing/pos")) return "billing.bill";
   if (pathname.startsWith("/billing")) return "billing.prepaid.view";
   return null;
 }
