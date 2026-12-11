@@ -7,6 +7,32 @@ Format: newest first.
 
 ---
 
+## 2026-12-11 — New sale (POS), unbilled money, audit log export, bulk lead handover
+
+Merge `511ecac` (commit `4100fc5`). No migration. New capability `leads.handover.bulk`
+(telecalling head, branch manager, sales head, admin) — run `backfill:capabilities` on
+production so customised roles get it. Flow docs updated:
+**[17-billing-invoicing.md](flows/17-billing-invoicing.md)**,
+**[04-handover-escalation-and-sla.md](flows/04-handover-escalation-and-sla.md)**,
+**[12-reports.md](flows/12-reports.md)**.
+
+Answers the business's first round of feedback on billing and leads:
+
+- **New sale** (`/billing/pos`, sidebar): find the patient, add services and packages, take
+  the payment (split across cash / card / UPI / bank transfer) and issue the invoice on one
+  screen. It runs the existing payment and invoice rules in order and refuses before any
+  money is recorded; a retry never charges twice. UPI and bank transfers still wait for
+  Accounts to verify them, then the same screen issues the invoice.
+- **Where's the invoice?** Payments → Recently recorded shows the invoice each payment paid
+  for, or "not billed yet — make the bill". Invoices lists **Paid, not yet invoiced** money
+  per patient and searches by phone. Empty started sales are hidden from Bills in progress.
+- **Audit log**: lead name (linked), phone, stage, owner, branch, actor name, IP and device;
+  search by patient name or phone; **Export CSV** of every matching row (logged as
+  `audit.export`); readable labels for every event code.
+- **Bulk handover** on the leads list: hand ticked leads (or every lead the filters match,
+  up to 1,000) to one counsellor. Follow-ups move, cross-branch needs a reason, and each lead
+  gets its own handover audit row.
+
 ## 2026-12-10 — WhatsApp picker sends file templates (brochure PDF, photo, video)
 
 Merge `a51202d` (commit `be7ffb5`). No migration, no new settings. Flow docs updated:
