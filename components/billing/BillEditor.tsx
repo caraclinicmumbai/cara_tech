@@ -5,7 +5,7 @@
 // discounts — never a tax amount. Issuing sends the exact calculation the person is
 // looking at (its hash): if anything changed underneath, the server refuses rather than
 // charge a total nobody reviewed.
-import { Fragment, useMemo, useState, useTransition } from "react";
+import { Fragment, useMemo, useState, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -329,6 +329,7 @@ export function BillEditor({
   canIssue,
   canApprove,
   viewerId,
+  checkout,
 }: {
   bill: BillView;
   options: ItemOption[];
@@ -337,6 +338,8 @@ export function BillEditor({
   canIssue: boolean;
   canApprove: boolean;
   viewerId: string | null;
+  /// The POS passes its till here: it replaces choosing the funding and issuing.
+  checkout?: ReactNode;
 }) {
   const router = useRouter();
   const editable = canEdit && bill.status === "draft";
@@ -464,7 +467,7 @@ export function BillEditor({
       )}
       {bill.calcError && bill.lines.length > 0 && <div className="cara-callout cara-callout-danger">{bill.calcError}</div>}
 
-      {c && (
+      {c && !checkout && (
         <div className="cara-card space-y-3 p-5">
           <div className="cara-sec-hd">How it&apos;s paid</div>
           <Funding key={bill.funding.map((f) => f.id + f.amount).join("|") + c.grandTotal} bill={bill} editable={editable} />
@@ -496,7 +499,9 @@ export function BillEditor({
         </div>
       )}
 
-      {bill.status === "draft" && (
+      {bill.status === "draft" && checkout}
+
+      {bill.status === "draft" && !checkout && (
         <div className="cara-card space-y-3 p-5">
           <div className="cara-sec-hd">Issue the invoice</div>
           {bill.blockers.length > 0 ? (

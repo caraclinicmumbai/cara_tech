@@ -625,3 +625,58 @@ can be sent only inside the 24-hour window.
   row locks and unique keys exercised by `check:billing`.
 - Ledger health runs on every Accounts review load; fine at clinic scale, worth caching
   if volumes grow.
+
+## After launch — New sale (POS) and finding unbilled money (built, `dev`, 2026-12-11)
+
+Business feedback: staff couldn't see how to add a service to a patient and get it paid,
+took a ₹5,000 payment with no bill, and then couldn't find "its invoice" anywhere.
+
+### New sale (`/billing/pos`, `billing.bill`)
+
+One screen: find the patient → **Start sale** at a branch (or from an open quote, or carry
+on a sale already started) → add services and packages from the price list (the ordinary
+`BillEditor`: quantities, final price with reason, discounts, GST) → **Payment** → one
+button, *Take ₹X & issue invoice*, which lands on the issued invoice.
+
+The till (`components/billing/PosCheckout.tsx`) offers the patient's own available money
+first (prepaid records, unused bill payments — auto-filled, editable), then **Take payment
+now** rows: cash, card (reference + "terminal showed Successful"), UPI, bank transfer —
+add a row to split across modes. It must add up exactly to the bill.
+
+`checkout()` in `lib/billing/pos.ts` does nothing new to the money — it runs the manual
+steps in order:
+
+1. Refuse early, **before any money is recorded**: bill changed (hash), any non-money
+   blocker (`BillView.otherBlockers`: items, stock confirmation, discount approval, invoice
+   prefix), short or over, card not Successful, missing reference. Replacement bills
+   (from a cancelled invoice) are sent to the bill page.
+2. Record each tender with `recordPayment` as a **direct** bill payment, cash first (so the
+   s.269ST cash limit fails before anything else lands). Idempotency key
+   `pos:<operationKey>:<n>` — a double click or retry records each once.
+3. A UPI/bank tender is pending until Accounts verifies it → stop: the bill waits (Invoices →
+   Bills in progress, reopens in the POS), the pending transfer shows on the till, and once
+   verified it appears as the patient's money and the same button issues.
+4. `setFunding` (existing choices + the new portions, de-duplicated) → `issueInvoice` with
+   key `pos:<operationKey>`. A retry returns the same invoice.
+
+If a later step fails after a payment went in, that payment is an ordinary confirmed,
+unused bill payment; the till clears its rows and starts a fresh key, and the money shows
+as the patient's own on reload. Capabilities: `billing.bill` to open it, plus
+`billing.payment.record` to take money and `billing.invoice.issue` to finish.
+
+Entry points: sidebar **New sale**; Payments page banner; patient money page button;
+Invoices → Bills in progress and "Make the bill".
+
+### Where's the invoice for that payment? (`lib/billing/unbilled.ts`)
+
+- **Payments → Recently recorded** has an **Invoice** column: the invoice number(s) the
+  payment's money paid for (`invoicesForPayments`, via `InvoiceFunding`), or *not billed
+  yet — make the bill* (opens the POS for that patient).
+- **Invoices → Paid, not yet invoiced**: per patient and GSTIN, confirmed money not on any
+  invoice — unused bill payments (`directLeft`) and available prepaid — with **Make the
+  bill**. Invoice search also matches the patient's phone. Empty started sales are hidden
+  from Bills in progress.
+
+Checks: four `check:billing` cases (now 102) — split cash+card issues once and a retry
+changes nothing; refusals record no money; prepaid + UPI waits, then issues after
+verification; unbilled money is listed.

@@ -9,7 +9,20 @@ import { createBillAction } from "@/app/(dashboard)/billing/bills/actions";
 type Branch = { id: string; name: string; entityCode: string };
 type Quote = { id: string; treatment: string; status: string; totalPayable: number | null };
 
-export function StartBill({ leadId, branches, defaultBranchId, quotes }: { leadId: string; branches: Branch[]; defaultBranchId: string | null; quotes: Quote[] }) {
+export function StartBill({
+  leadId,
+  branches,
+  defaultBranchId,
+  quotes,
+  pos = false,
+}: {
+  leadId: string;
+  branches: Branch[];
+  defaultBranchId: string | null;
+  quotes: Quote[];
+  /// Open the new bill in the POS (items + payment on one screen) instead of the bill page.
+  pos?: boolean;
+}) {
   const router = useRouter();
   const [branchId, setBranchId] = useState(branches.find((b) => b.id === defaultBranchId)?.id ?? branches[0]?.id ?? "");
   const [err, setErr] = useState<string | null>(null);
@@ -21,7 +34,10 @@ export function StartBill({ leadId, branches, defaultBranchId, quotes }: { leadI
     setErr(null);
     start(async () => {
       const r = await createBillAction({ leadId, branchId, quoteId });
-      if (r.ok && r.id) router.push(`/billing/bills/${r.id}${r.warning ? `?warning=${encodeURIComponent(r.warning)}` : ""}`);
+      if (r.ok && r.id) {
+        const warning = r.warning ? `warning=${encodeURIComponent(r.warning)}` : "";
+        router.push(pos ? `/billing/pos?bill=${r.id}${warning ? `&${warning}` : ""}` : `/billing/bills/${r.id}${warning ? `?${warning}` : ""}`);
+      }
       else setErr(r.error ?? "Could not start the bill");
     });
   };
@@ -40,7 +56,7 @@ export function StartBill({ leadId, branches, defaultBranchId, quotes }: { leadI
           </select>
         </label>
         <button type="button" className="cara-btn cara-btn-primary" disabled={pending} onClick={() => go(null)}>
-          New bill
+          {pos ? "Start sale" : "New bill"}
         </button>
       </div>
       {quotes.length > 0 && (

@@ -1,13 +1,14 @@
 import { requireCapability } from "@/lib/authz";
-import { listAuditLog } from "@/lib/audit";
-import { AuditTable } from "@/components/AuditTable";
+import { auditReport, parseAuditFilters } from "@/lib/auditReport";
+import { AuditReportTable } from "@/components/AuditReportTable";
 import { AuditVerifyButton } from "@/components/AuditVerifyButton";
 
 export const dynamic = "force-dynamic";
 
 // Compliance audit log (§compliance). Route-guarded to `audit.view` in the proxy;
-// re-checked here. Filters (action, actor, date range) are plain GET params so it works
-// without client JS and every view is a shareable URL.
+// re-checked here. Filters (action, actor, patient, date range) are plain GET params so it
+// works without client JS, every view is a shareable URL, and Export downloads exactly
+// the filtered view.
 const ACTIONS: { value: string; label: string }[] = [
   { value: "", label: "All events" },
   { value: "lead.", label: "All lead events" },
@@ -21,34 +22,33 @@ const ACTIONS: { value: string; label: string }[] = [
   { value: "lead.merge", label: "Merges" },
   { value: "lead.softDelete", label: "Deletions" },
   { value: "lead.export", label: "Data exports" },
+  { value: "lead.quote.", label: "Quote events" },
+  { value: "lead.followup.", label: "Follow-up events" },
   { value: "record.view", label: "Record views" },
+  { value: "billing.", label: "Billing events" },
   { value: "auth.login", label: "Logins" },
   { value: "auth.login.failed", label: "Failed logins" },
   { value: "auth.logout", label: "Logouts" },
   { value: "settings.", label: "Settings changes" },
   { value: "role.permissions.change", label: "Role permission changes" },
+  { value: "audit.export", label: "Audit log exports" },
 ];
 
+const SHOWN = 300;
 const inputCls = "rounded border border-black/15 bg-background px-2 py-1.5 text-sm dark:border-white/20";
 
-export default async function AuditPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ action?: string; actor?: string; from?: string; to?: string; entityId?: string }>;
-}) {
+type Params = { action?: string; actor?: string; lead?: string; entityId?: string; from?: string; to?: string };
+
+export default async function AuditPage({ searchParams }: { searchParams: Promise<Params> }) {
   await requireCapability("audit.view");
   const sp = await searchParams;
-
-  const from = sp.from ? new Date(`${sp.from}T00:00:00`) : undefined;
-  const to = sp.to ? new Date(`${sp.to}T23:59:59`) : undefined;
-  const entries = await listAuditLog({
-    action: sp.action || undefined,
-    actorEmail: sp.actor || undefined,
-    entityId: sp.entityId || undefined,
-    from: from && !isNaN(from.getTime()) ? from : undefined,
-    to: to && !isNaN(to.getTime()) ? to : undefined,
-    take: 300,
-  });
+  // `entityId` was the old "Lead ID" box; an id still works in the patient search.
+  const lead = sp.lead ?? sp.entityId ?? "";
+  const params: Record<string, string> = Object.fromEntries(
+    Object.entries({ action: sp.action, actor: sp.actor, lead, from: sp.from, to: sp.to }).filter((e): e is [string, string] => !!e[1]),
+  );
+  const rows = await auditReport(parseAuditFilters((k) => params[k]), SHOWN);
+  const exportHref = `/api/audit/export?${new URLSearchParams(params)}`;
 
   return (
     <div className="space-y-6">
@@ -74,12 +74,12 @@ export default async function AuditPage({
           </select>
         </label>
         <label className="flex flex-col gap-1 text-xs text-black/50 dark:text-white/50">
-          Actor (email contains)
-          <input name="actor" defaultValue={sp.actor ?? ""} placeholder="e.g. admin@" className={inputCls} />
+          Patient (name or phone)
+          <input name="lead" defaultValue={lead} placeholder="e.g. Sandesh or 98200…" className={inputCls} />
         </label>
         <label className="flex flex-col gap-1 text-xs text-black/50 dark:text-white/50">
-          Lead ID (optional)
-          <input name="entityId" defaultValue={sp.entityId ?? ""} placeholder="lead id" className={inputCls} />
+          Done by (email contains)
+          <input name="actor" defaultValue={sp.actor ?? ""} placeholder="e.g. admin@" className={inputCls} />
         </label>
         <label className="flex flex-col gap-1 text-xs text-black/50 dark:text-white/50">
           From
@@ -91,11 +91,18 @@ export default async function AuditPage({
         </label>
         <button type="submit" className="rounded bg-foreground px-3 py-1.5 text-sm font-medium text-background">Filter</button>
         <a href="/audit" className="rounded border border-black/15 px-3 py-1.5 text-sm dark:border-white/20">Clear</a>
+        {/* A plain link: the browser downloads the CSV; no client JS needed. */}
+        <a href={exportHref} className="ml-auto rounded border border-black/15 px-3 py-1.5 text-sm dark:border-white/20">
+          Export CSV
+        </a>
       </form>
 
       <div className="space-y-2">
-        <p className="text-sm text-black/50 dark:text-white/50">{entries.length} record{entries.length === 1 ? "" : "s"} (most recent 300)</p>
-        <AuditTable entries={entries} showEntity />
+        <p className="text-sm text-black/50 dark:text-white/50">
+          {rows.length} record{rows.length === 1 ? "" : "s"}
+          {rows.length === SHOWN ? ` (most recent ${SHOWN} shown — Export CSV has every matching record)` : ""}
+        </p>
+        <AuditReportTable rows={rows} />
       </div>
     </div>
   );

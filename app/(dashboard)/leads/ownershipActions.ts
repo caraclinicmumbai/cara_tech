@@ -14,6 +14,8 @@ import {
   revokeLeadAccess,
   grantBulkLeadAccess,
   revokeBulkLeadAccess,
+  bulkHandoverLeads,
+  BULK_HANDOVER_MAX,
   OwnershipError,
 } from "@/lib/leadOwnership";
 import { leadListWhere, parseLeadListParams } from "@/lib/leadList";
@@ -148,5 +150,45 @@ export async function bulkLeadAccessAction(input: {
     if (err instanceof OwnershipError) return { ok: false, error: err.message };
     logger.error(`bulkLeadAccessAction failed: ${String(err)}`);
     return { ok: false, error: "Could not change access" };
+  }
+}
+
+/// Hand many leads to one counsellor (§handover). Managers/admin (leads.handover.bulk).
+/// Same target shapes as bulk access: ticked ids, or every lead the list's filters match —
+/// always narrowed to the leads the caller can see.
+export async function bulkHandoverAction(input: {
+  leadIds?: string[];
+  query?: string;
+  scopeLabel: string;
+  toRepId: string;
+  reason?: string | null;
+}): Promise<Result & { moved?: number; skipped?: number; crossBranch?: number; toRepName?: string }> {
+  const user = await requireCapability("leads.handover.bulk");
+  const scope = { deletedAt: null, ...leadWhereForUser(user) };
+  try {
+    let where;
+    if (input.leadIds) {
+      where = { AND: [scope, { id: { in: input.leadIds } }] };
+    } else {
+      const raw: Record<string, string[]> = {};
+      new URLSearchParams(input.query ?? "").forEach((v, k) => (raw[k] ??= []).push(v));
+      where = leadListWhere(parseLeadListParams(raw), scope);
+    }
+    // One past the cap, so "too many" is reported rather than silently cut short.
+    const leads = await prisma.lead.findMany({ where, select: { id: true }, take: BULK_HANDOVER_MAX + 1 });
+    if (leads.length === 0) return { ok: false, error: "No leads to hand over" };
+    const res = await bulkHandoverLeads({
+      leadIds: leads.map((l) => l.id),
+      toRepId: input.toRepId,
+      reason: input.reason,
+      scopeLabel: input.scopeLabel,
+      actor: { id: user.id, email: user.email, salesRepId: user.salesRepId },
+    });
+    revalidatePath("/leads");
+    return { ok: true, ...res };
+  } catch (err) {
+    if (err instanceof OwnershipError) return { ok: false, error: err.message };
+    logger.error(`bulkHandoverAction failed: ${String(err)}`);
+    return { ok: false, error: "Could not hand the leads over" };
   }
 }
