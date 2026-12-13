@@ -63,12 +63,15 @@ export default async function WhatsAppPage({
         </p>
       </div>
 
-      <div className="grid h-[calc(100vh-13rem)] grid-cols-1 overflow-hidden rounded-xl border-[0.5px] border-cara-rule md:grid-cols-[20rem_1fr]">
+      <div className="grid h-[calc(100vh-13rem)] grid-cols-1 overflow-hidden rounded-xl border-[0.5px] border-cara-rule md:grid-cols-[20rem_minmax(0,1fr)]">
         <aside className="min-h-0 border-b-[0.5px] border-cara-rule md:border-b-0 md:border-r-[0.5px]">
           <WhatsAppInbox initial={conversations} selectedLeadId={visible?.id ?? null} />
         </aside>
 
-        <section className="flex min-h-0 flex-col">
+        {/* minmax(0,…) + min-w-0: long template texts in the picker must not widen this column —
+            when they did, focusing the search box scrolled the whole inbox sideways and hid
+            the chat list and the thread. */}
+        <section className="flex min-h-0 min-w-0 flex-col">
           {!visible ? (
             <div className="grid flex-1 place-items-center px-6 text-center">
               <div className="space-y-2">
