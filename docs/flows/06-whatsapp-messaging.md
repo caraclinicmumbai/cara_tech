@@ -202,6 +202,12 @@ Fired from `recordCall` (flow 3), each off unless its template env is set:
 | Unreachable | `WHATSAPP_TEMPLATE_UNREACHABLE` | Attempt ladder exhausted |
 | Callback | `WHATSAPP_TEMPLATE_CALLBACK` | Callback scheduled ({{1}}=name, {{2}}=time) |
 
+## WhatsApp calls
+
+Calls on the clinic's WhatsApp number — placing them, answering them, the call-permission
+request and its reply on the thread — are [flow 18](18-whatsapp-calling.md). The `calls`
+webhook field is handled in the same route as messages.
+
 ## Key files
 
 - `lib/providers/whatsapp.ts` — Graph API send + media fetch; `isWhatsAppConfigured`
