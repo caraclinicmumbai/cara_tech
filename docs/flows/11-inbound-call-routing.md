@@ -67,6 +67,11 @@ brought in ~2,000 leads literally named "Unknown") is that lead, not a new `Call
 Imported leads have no owner, so they ring the telecaller rota like a first-time caller, and
 the lead page offers **Add patient's name** on them too.
 
+Patients calling the clinic's **WhatsApp** number are routed differently — they ring in
+every eligible counsellor's Cara tab at once and the first to answer gets the call — see
+[flow 18](18-whatsapp-calling.md). A missed WhatsApp call ends the same way: IVR Missed and
+"Return missed call".
+
 ## Trigger
 
 The clinic number's voice webhook. Two carriers run the same ladder:

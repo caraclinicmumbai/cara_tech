@@ -34,7 +34,9 @@ export async function transcribeAndScoreCall(
       return;
     }
 
-    const transcript = await transcribeAudio(audio.buffer);
+    // Provider recordings are MP3; a stored WhatsApp recording is Ogg/Opus.
+    const ogg = audio.mime.includes("ogg");
+    const transcript = await transcribeAudio(audio.buffer, ogg ? "call.ogg" : "call.mp3", ogg ? "audio/ogg" : "audio/mpeg");
     if (!transcript) {
       logger.warn(`Transcription: empty/failed transcript for call ${callId}`);
       return;

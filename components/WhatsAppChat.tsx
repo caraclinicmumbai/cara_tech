@@ -395,7 +395,14 @@ export function WhatsAppChat({
         )}
       </div>
 
-      <div className="shrink-0 border-t border-black/10 p-3 dark:border-white/15">
+      {/* In the fixed-height inbox the composer may take at most ~2/3 of the pane and scrolls
+          inside it: an open template picker (search, list, preview, a file to attach) used to
+          squeeze the thread to nothing and push its Send button below the clipped edge. */}
+      <div
+        className={`shrink-0 border-t border-black/10 p-3 dark:border-white/15 ${
+          variant === "fill" ? "max-h-[65%] overflow-y-auto" : ""
+        }`}
+      >
         {optedOut ? (
           <p className="txt-bad text-sm">
             This lead opted out — messaging is disabled.
@@ -636,6 +643,20 @@ function TemplatePicker({
         <p className="text-sm text-black/50 dark:text-white/50">Loading templates…</p>
       ) : templates && templates.length > 0 ? (
         <>
+          {current ? (
+            // Chosen: the list folds to this one line so the preview, variables, file and
+            // Send fit on screen.
+            <div className="flex items-center justify-between gap-2 rounded border border-black/15 px-3 py-2 text-sm dark:border-white/20">
+              <span className="min-w-0 truncate font-medium">
+                {`✓ ${current.name} `}
+                <span className="font-normal text-cara-muted">({current.language})</span>
+              </span>
+              <button type="button" onClick={() => pick(undefined)} className="shrink-0 text-xs underline">
+                Change
+              </button>
+            </div>
+          ) : (
+            <>
           <input
             type="search"
             value={query}
@@ -686,13 +707,29 @@ function TemplatePicker({
               })
             )}
           </div>
+            </>
+          )}
+          {/* The file first: it's what the agent must do, and a long preview hid it. */}
+          {current && header && (
+            <label className="block space-y-0.5">
+              <span className="text-[11px] text-black/45 dark:text-white/45">
+                {`This template sends ${header.label === "PDF" ? "a PDF" : `a ${header.label.toLowerCase()}`} with the message. Choose the file:`}
+              </span>
+              <input
+                type="file"
+                accept={header.accept}
+                onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                className="block w-full text-sm file:mr-3 file:rounded file:border file:border-black/15 file:bg-transparent file:px-3 file:py-1.5 file:text-sm dark:file:border-white/20"
+              />
+            </label>
+          )}
           {current && (
             <>
               <div className="rounded bg-black/5 px-3 py-2 dark:bg-white/10">
                 <div className="mb-1 text-[10px] uppercase tracking-wide text-black/40 dark:text-white/40">
                   Message preview
                 </div>
-                <p className="whitespace-pre-wrap break-words text-sm">
+                <p className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words text-sm">
                   {previewTemplate(current.bodyText, params)}
                 </p>
               </div>
@@ -720,20 +757,11 @@ function TemplatePicker({
               )}
             </>
           )}
-          {current && header && (
-            <label className="block space-y-0.5">
-              <span className="text-[11px] text-black/45 dark:text-white/45">
-                {`This template sends ${header.label === "PDF" ? "a PDF" : `a ${header.label.toLowerCase()}`} with the message. Choose the file:`}
-              </span>
-              <input
-                type="file"
-                accept={header.accept}
-                onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-                className="block w-full text-sm"
-              />
-            </label>
+          {current && header && !file && (
+            <p className="txt-warn text-xs">{`Choose the ${header.label === "PDF" ? "PDF" : header.label.toLowerCase()} above — Send template turns on once it's attached.`}</p>
           )}
-          <div className="flex gap-2">
+          {/* Pinned to the bottom of the scrolling composer, so Send is always in view. */}
+          <div className="sticky bottom-0 flex gap-2 bg-background pt-2">
             <button
               onClick={sendTemplate}
               disabled={pending || !current || missing || (!!header && !file)}

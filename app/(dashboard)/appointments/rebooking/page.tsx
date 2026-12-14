@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { requireCapability } from "@/lib/authz";
+import { canViewPhone, phoneFor } from "@/lib/phoneMask";
 import { formatIst } from "@/lib/datetime";
 import { mayActAtBranch, viewerFor } from "@/lib/scheduling/calendar";
 import { recheckOpenCases } from "@/lib/scheduling/conflicts";
@@ -53,7 +54,9 @@ export default async function RebookingPage() {
     overdue: ["open", "patient_declined"].includes(c.status) && c.dueAt < now,
     due: formatIst(c.dueAt),
     patient: c.appointment.lead.name,
-    phone: c.appointment.lead.phone,
+    phone: phoneFor(user.role, c.appointment.lead.phone),
+    phoneMasked: !canViewPhone(user.role),
+    leadId: c.appointment.leadId,
     when: formatIst(c.appointment.startAt),
     branch: c.appointment.branch.name,
     service: c.appointment.type.name,

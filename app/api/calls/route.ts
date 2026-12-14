@@ -6,17 +6,23 @@ import { prisma } from "@/lib/prisma";
 import { writeCallSchema } from "@/lib/contracts";
 import { recordCall } from "@/lib/callIntake";
 import { verifyWebhookSecret } from "@/lib/verify";
-import { requireSession } from "@/lib/apiAuth";
+import { requireApiCapability } from "@/lib/apiAuth";
+import { currentUser, leadWhereForUser } from "@/lib/authz";
+import { withPhoneFor } from "@/lib/phoneMask";
 
+// Staff read of the call log. Gated and scoped like the /calls page — it used to return
+// every call with the whole lead record (phone included) to any signed-in user.
 export async function GET() {
-  const denied = await requireSession();
+  const { denied } = await requireApiCapability("calls.view");
   if (denied) return denied;
+  const user = await currentUser();
 
   const calls = await prisma.call.findMany({
+    where: { lead: leadWhereForUser(user!) },
     orderBy: { createdAt: "desc" },
-    include: { lead: true },
+    include: { lead: { select: { id: true, name: true, phone: true, stage: true, status: true } } },
   });
-  return NextResponse.json(calls);
+  return NextResponse.json(calls.map((c) => ({ ...c, lead: withPhoneFor(user!.role, c.lead) })));
 }
 
 export async function POST(req: Request) {

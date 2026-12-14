@@ -17,6 +17,7 @@ import { endConsultation } from "@/lib/presence";
 import { notifyRep } from "@/lib/notifications";
 import { findClickToCall } from "@/lib/clickToCallLog";
 import { logger } from "@/lib/logger";
+import { maskPhone } from "@/lib/phoneMask";
 
 /// Twilio's DialCallStatus values that mean "no conversation took place".
 const FAILED: Record<string, string> = {
@@ -84,7 +85,9 @@ export async function POST(req: Request) {
   );
 
   const outcome = status === "no-answer" || status === "busy" ? "no_answer" : "unreachable";
-  const note = `Call not connected — ${summary}${lead?.phone ? ` (dialled ${lead.phone})` : ""}.`;
+  // The note and the bell are read by staff who may not hold leads.viewPhone, so they
+  // carry the masked number — enough to spot a wrong one; the log above has the rest.
+  const note = `Call not connected — ${summary}${lead?.phone ? ` (dialled ${maskPhone(lead.phone)})` : ""}.`;
 
   if (call) {
     // Twilio retries webhooks; a row already carrying this outcome has been told.
@@ -128,7 +131,7 @@ export async function POST(req: Request) {
     await notifyRep(repId, {
       kind: "call_failed",
       title: `📵 Call didn't connect — ${lead?.name ?? "lead"}`,
-      body: `${summary}${lead?.phone ? ` · dialled ${lead.phone}` : ""}. Check the number on the lead, then try again.`,
+      body: `${summary}${lead?.phone ? ` · dialled ${maskPhone(lead.phone)}` : ""}. Check the number on the lead, then try again.`,
       leadId,
     });
   }

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireCapability } from "@/lib/authz";
+import { phoneFor } from "@/lib/phoneMask";
 import { can } from "@/lib/rbac";
 import { getJourneyDetail, getAssignableStaff } from "@/lib/postSales/board";
 import { buildHandoverSummary } from "@/lib/postSales/handover";
@@ -62,7 +63,7 @@ export default async function JourneyPage({ params }: { params: Promise<{ id: st
         </div>
       )}
 
-      {summary && <HandoverSummaryCard summary={summary} generatedAt={detail.handoverGeneratedAt} canSeeLead={canSeeLead} />}
+      {summary && <HandoverSummaryCard summary={{ ...summary, patientPhone: phoneFor(user.role, summary.patientPhone) }} generatedAt={detail.handoverGeneratedAt} canSeeLead={canSeeLead} />}
 
       <JourneyStagePanel
         journeyId={detail.card.id}

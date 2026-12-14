@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { requireCapability } from "@/lib/authz";
+import { canViewPhone, maskPhone } from "@/lib/phoneMask";
 import { getBoolSetting } from "@/lib/settings";
 import { viewerFor } from "@/lib/scheduling/calendar";
 import { recallList } from "@/lib/scheduling/series";
@@ -14,7 +15,7 @@ export const dynamic = "force-dynamic";
 type RecallRows = Awaited<ReturnType<typeof recallList>>["overdue"];
 const fmt = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" });
 
-function Section({ title, rows, tone, now }: { title: string; rows: RecallRows; tone: string; now: Date }) {
+function Section({ title, rows, tone, now, role }: { title: string; rows: RecallRows; tone: string; now: Date; role?: string }) {
   return (
     <section className="space-y-2">
       <h2 className="cara-eyebrow">{title} ({rows.length})</h2>
@@ -31,7 +32,13 @@ function Section({ title, rows, tone, now }: { title: string; rows: RecallRows; 
                 <tr key={r.id}>
                   <td className="whitespace-nowrap">
                     <div className="font-medium">{r.plan.lead.name}</div>
-                    <a href={`tel:${r.plan.lead.phone}`} className="text-[12px] tone-link">{r.plan.lead.phone}</a>
+                    {/* Without leads.viewPhone the number is masked and the link goes to the
+                        lead, whose Call button is the only way to ring the patient. */}
+                    {canViewPhone(role) ? (
+                      <a href={`tel:${r.plan.lead.phone}`} className="text-[12px] tone-link">{r.plan.lead.phone}</a>
+                    ) : (
+                      <Link href={`/leads/${r.plan.lead.id}`} className="text-[12px] tone-link">{maskPhone(r.plan.lead.phone)}</Link>
+                    )}
                   </td>
                   <td>
                     <div>{r.label}</div>
@@ -83,9 +90,9 @@ export default async function RecallPage({ searchParams }: { searchParams: Promi
           <Link href="/appointments" className="tone-link">Calendar</Link>
         </div>
       </header>
-      <Section title="Overdue" rows={list.overdue} tone="tangerine" now={now} />
-      <Section title="Due this week" rows={list.thisWeek} tone="citric" now={now} />
-      <Section title="Due in the next 30 days" rows={list.later} tone="ink" now={now} />
+      <Section title="Overdue" rows={list.overdue} tone="tangerine" now={now} role={user.role} />
+      <Section title="Due this week" rows={list.thisWeek} tone="citric" now={now} role={user.role} />
+      <Section title="Due in the next 30 days" rows={list.later} tone="ink" now={now} role={user.role} />
     </div>
   );
 }

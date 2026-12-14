@@ -23,6 +23,7 @@ import { endConsultation } from "@/lib/presence";
 import { notifyRep } from "@/lib/notifications";
 import { findClickToCall } from "@/lib/clickToCallLog";
 import { logger } from "@/lib/logger";
+import { maskPhone } from "@/lib/phoneMask";
 
 /// Plivo's DialBLegStatus / DialStatus values that mean "no conversation took place".
 const FAILED: Record<string, string> = {
@@ -102,7 +103,9 @@ export async function POST(req: Request) {
 
   const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { name: true, phone: true } });
   const outcome = status === "no-answer" || status === "busy" || status === "timeout" ? "no_answer" : "unreachable";
-  const note = `Call not connected — ${summary}${lead?.phone ? ` (dialled ${lead.phone})` : ""}.`;
+  // The note and the bell are read by staff who may not hold leads.viewPhone, so they
+  // carry the masked number — enough to spot a wrong one; the log above has the rest.
+  const note = `Call not connected — ${summary}${lead?.phone ? ` (dialled ${maskPhone(lead.phone)})` : ""}.`;
 
   if (call) {
     // Plivo retries callbacks; a row already carrying this outcome has been told.
@@ -141,7 +144,7 @@ export async function POST(req: Request) {
     await notifyRep(repId, {
       kind: "call_failed",
       title: `📵 Call didn't connect — ${lead?.name ?? "lead"}`,
-      body: `${summary}${lead?.phone ? ` · dialled ${lead.phone}` : ""}. If this is happening on every call it is the caller ID, not this number.`,
+      body: `${summary}${lead?.phone ? ` · dialled ${maskPhone(lead.phone)}` : ""}. If this is happening on every call it is the caller ID, not this number.`,
       leadId,
     }).catch((err) => logger.error(`Plivo dial-result: notify failed: ${String(err)}`));
   }

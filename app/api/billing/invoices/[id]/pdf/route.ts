@@ -8,6 +8,7 @@ import { ensurePermissions } from "@/lib/permissions";
 import { writeAudit } from "@/lib/audit";
 import { loadInvoice } from "@/lib/billing/bills";
 import { buildInvoicePdf } from "@/lib/billing/invoicePdf";
+import { phoneFor } from "@/lib/phoneMask";
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const user = await currentUser();
@@ -16,7 +17,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const { id } = await params;
   const inv = await loadInvoice(id);
   if (!inv) return new NextResponse("Not found", { status: 404 });
-  const pdf = await buildInvoicePdf(inv.snapshot, { cancelled: inv.status === "cancelled" });
+  // A staff reprint: masked without leads.viewPhone. The patient's copy is sent by
+  // lib/billing/delivery.ts from the untouched snapshot.
+  const snapshot = { ...inv.snapshot, recipient: { ...inv.snapshot.recipient, phone: phoneFor(user.role, inv.snapshot.recipient.phone) } };
+  const pdf = await buildInvoicePdf(snapshot, { cancelled: inv.status === "cancelled" });
   await writeAudit({
     actorId: user.id,
     actorEmail: user.email,

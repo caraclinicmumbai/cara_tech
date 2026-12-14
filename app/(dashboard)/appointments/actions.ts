@@ -36,6 +36,7 @@ import { appointmentLink } from "@/lib/scheduling/links";
 import { intakeLinkFor, intakeStatus } from "@/lib/scheduling/intake/service";
 import { applyCredit, availableCredits, CREDIT_REASON_LABELS, refundCredit } from "@/lib/scheduling/billing";
 import { STAGE_TICK_STATUSES, mayTickStage, stageRoleLabel } from "@/lib/scheduling/stages";
+import { phoneFor } from "@/lib/phoneMask";
 
 const PATH = "/appointments";
 
@@ -405,7 +406,7 @@ export async function getAppointmentDetail(id: string): Promise<AppointmentDetai
     nextStatuses: isAppointmentStatus(a.status) ? [...STATUS_TRANSITIONS[a.status]] : [],
     typeId: a.typeId,
     typeName: visible ? a.type.name : null,
-    patient: visible ? { id: a.lead.id, name: a.lead.name, phone: a.lead.phone } : null,
+    patient: visible ? { id: a.lead.id, name: a.lead.name, phone: phoneFor(user.role, a.lead.phone) } : null,
     notes: visible ? a.notes : null,
     doctor: doctor ? { id: doctor.id, name: doctor.name } : null,
     resources: res,

@@ -19,6 +19,10 @@ export type CaseRow = {
   due: string;
   patient: string;
   phone: string;
+  // Masked for a role without leads.viewPhone: the number links to the lead instead of
+  // dialling, so the call goes through Cara.
+  phoneMasked: boolean;
+  leadId: string;
   when: string;
   branch: string;
   service: string;
@@ -59,7 +63,7 @@ function Case({ c }: { c: CaseRow }) {
     <div className={`cara-card space-y-2 p-4 ${c.overdue ? "border-l-4 border-l-[#ef5b3c]" : ""}`}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium text-cara-ink">{c.patient}</span>
-        <a href={`tel:${c.phone}`} className="text-[12.5px] tone-link">{c.phone}</a>
+        <a href={c.phoneMasked ? `/leads/${c.leadId}` : `tel:${c.phone}`} className="text-[12.5px] tone-link">{c.phone}</a>
         <span className={`tag tag-${s.tone}`}>{s.label}</span>
         {c.urgent && live && <span className="tag tag-tangerine">urgent</span>}
         {c.overdue && <span className="text-[12px] font-medium txt-bad">overdue</span>}

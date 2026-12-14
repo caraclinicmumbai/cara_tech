@@ -15,6 +15,7 @@ import type { Lead } from "@prisma/client";
 import { sendSlack, isSlackConfigured, repSlackTarget } from "@/lib/slack";
 import { prisma } from "@/lib/prisma";
 import { logger } from "@/lib/logger";
+import { maskPhone } from "@/lib/phoneMask";
 
 export type CounsellorAlertKind =
   | "ai_handoff"
@@ -65,8 +66,9 @@ export async function notifyCounsellor(opts: {
   }
 
   const base = process.env.NEXTAUTH_URL;
-  const telPhone = lead.phone.replace(/[^\d+]/g, "");
-  const phoneLink = `<tel:${telPhone}|📞 ${lead.phone}>`;
+  // Never the full number in Slack (§leads.viewPhone): a channel can't tell who's
+  // reading, and the call has to go through Cara to be logged and recorded.
+  const phoneLink = `📞 ${maskPhone(lead.phone)}`;
   const cqsTag = typeof cqs === "number" ? ` · CQS ${cqs}` : "";
 
   const lines = [`*${lead.name}* — ${phoneLink}${cqsTag}`];
@@ -86,7 +88,7 @@ export async function notifyCounsellor(opts: {
     });
   }
 
-  const text = `${HEADERS[kind]} — ${lead.name} (${lead.phone})${reason ? `: ${reason}` : ""}`;
+  const text = `${HEADERS[kind]} — ${lead.name} (${maskPhone(lead.phone)})${reason ? `: ${reason}` : ""}`;
   await sendSlack({ text, blocks, channel });
 
   let repTarget: string | undefined;

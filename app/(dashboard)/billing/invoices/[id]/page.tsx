@@ -8,6 +8,7 @@ import { correctionsForInvoice } from "@/lib/billing/corrections";
 import { CorrectionPanel } from "@/components/billing/CorrectionPanel";
 import { deliveriesFor } from "@/lib/billing/delivery";
 import { SendInvoice } from "@/components/billing/SendInvoice";
+import { phoneFor } from "@/lib/phoneMask";
 
 export const dynamic = "force-dynamic";
 
@@ -143,7 +144,7 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
       {(deliveries.length > 0 || (inv.status !== "cancelled" && can(user.role, "billing.invoice.send"))) && (
         <div className="cara-card space-y-3 p-5">
           <div className="cara-sec-hd">Sent to the patient</div>
-          <SendInvoice invoiceId={inv.id} phone={s.recipient.phone} deliveries={deliveries} canSend={inv.status !== "cancelled" && can(user.role, "billing.invoice.send")} />
+          <SendInvoice invoiceId={inv.id} phone={phoneFor(user.role, s.recipient.phone)} deliveries={deliveries} canSend={inv.status !== "cancelled" && can(user.role, "billing.invoice.send")} />
         </div>
       )}
       {(corrections.length > 0 || (inv.status === "issued" && can(user.role, "billing.invoice.cancel.request"))) && (

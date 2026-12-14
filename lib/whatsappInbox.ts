@@ -8,6 +8,7 @@
 import { prisma } from "@/lib/prisma";
 import { leadWhereForUser, type SessionUser } from "@/lib/authz";
 import { SERVICE_WINDOW_MS } from "@/lib/messages";
+import { phoneFor } from "@/lib/phoneMask";
 
 export type ConversationRow = {
   leadId: string;
@@ -107,7 +108,8 @@ export async function listConversations(user: SessionUser): Promise<Conversation
     rows.push({
       leadId: lead.id,
       name: lead.name,
-      phone: lead.phone,
+      // Masked without leads.viewPhone; inbox search still matches the visible digits.
+      phone: phoneFor(user.role, lead.phone),
       ownerName: lead.assignedRep?.name ?? null,
       optedOut: lead.optedOut,
       lastMessage: preview(last.body, last.type),

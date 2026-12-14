@@ -5,15 +5,15 @@
 //
 // "Attended" = the handover was resolved (needsHandover cleared) OR a call was
 // logged for the lead after the handover fired (the rep called them — e.g. via
-// the in-app Call & record button). NOTE: a rep dialling from their personal
-// phone via the tel: link leaves no Call record, so it reads as unattended — a
-// false escalation there is low-harm (the counsellor just double-checks).
+// the in-app Call & record button). Slack alerts carry only a masked number, so
+// the in-app call is the way to reach the patient and every attempt is logged.
 import { Queue } from "bullmq";
 import { bullConnection } from "@/lib/queue";
 import { prisma } from "@/lib/prisma";
 import { sendSlack, isSlackConfigured } from "@/lib/slack";
 import { counsellorChannel } from "@/lib/counsellor";
 import { logger } from "@/lib/logger";
+import { maskPhone } from "@/lib/phoneMask";
 
 export const HANDOVER_SLA_QUEUE = "handover-sla";
 
@@ -112,8 +112,9 @@ export async function runHandoverSlaCheck(job: HandoverSlaJob): Promise<SlaCheck
   }
 
   const base = process.env.NEXTAUTH_URL;
-  const telPhone = lead.phone.replace(/[^\d+]/g, "");
-  const phoneLink = `<tel:${telPhone}|📞 ${lead.phone}>`;
+  // Never the full number in Slack (§leads.viewPhone): a channel can't tell who's
+  // reading, and the call has to go through Cara to be logged and recorded.
+  const phoneLink = `📞 ${maskPhone(lead.phone)}`;
   const rep = lead.assignedRep;
   const assignee = rep?.slackUserId ? `<@${rep.slackUserId}>` : (rep?.name ?? "unassigned");
   const reason = job.reason || lead.handoverReason || "Handover to sales";
@@ -139,7 +140,7 @@ export async function runHandoverSlaCheck(job: HandoverSlaJob): Promise<SlaCheck
     });
   }
 
-  const text = `⏰ Unattended lead — ${lead.name} (${lead.phone}) not actioned in ${hrs}h (assigned to ${rep?.name ?? "nobody"})`;
+  const text = `⏰ Unattended lead — ${lead.name} (${maskPhone(lead.phone)}) not actioned in ${hrs}h (assigned to ${rep?.name ?? "nobody"})`;
   await sendSlack({ text, blocks, channel: escalationTarget() });
   logger.info(`Handover SLA escalated lead ${lead.id} to counsellor (unattended ${hrs}h)`);
   return { action: "escalated" };

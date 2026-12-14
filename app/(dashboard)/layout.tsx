@@ -9,6 +9,8 @@ import { prisma } from "@/lib/prisma";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { StatusSwitcher } from "@/components/StatusSwitcher";
 import { NotificationBell } from "@/components/NotificationBell";
+import { WhatsAppCallDock } from "@/components/WhatsAppCallDock";
+import { isWhatsAppCallingEnabled } from "@/lib/providers/whatsappCalls";
 import { SidebarNav, type NavItem, type NavSection } from "@/components/SidebarNav";
 
 export default async function DashboardLayout({
@@ -156,6 +158,9 @@ export default async function DashboardLayout({
         </header>
         <main className="mx-auto w-full max-w-6xl px-6 py-6">{children}</main>
       </div>
+      {/* §whatsapp calls — rings for patients calling the clinic's WhatsApp number and holds
+          the active call across page changes. */}
+      {isWhatsAppCallingEnabled() && can(role, "leads.call") && <WhatsAppCallDock />}
     </div>
   );
 }

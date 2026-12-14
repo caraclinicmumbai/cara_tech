@@ -15,6 +15,7 @@ import { findLeadByPhone, findOrCreateLeadByPhone, recordInbound, updateMessageS
 import { stopEnrollmentForLead } from "@/lib/campaigns/engine";
 import { runChatbot } from "@/lib/chatbotRuntime";
 import { sendSlack, isSlackConfigured, repSlackTarget } from "@/lib/slack";
+import { onCallEvent, onCallStatus, permissionReplyText, type WaCallEvent, type WaCallStatus } from "@/lib/whatsappCalls";
 import { logger } from "@/lib/logger";
 
 const OPT_OUT_KEYWORDS = ["stop", "stop messages", "unsubscribe"];
@@ -30,7 +31,13 @@ type WaMessage = {
   id?: string;
   text?: { body?: string };
   button?: { text?: string; payload?: string };
-  interactive?: { button_reply?: WaReply; list_reply?: WaReply };
+  interactive?: {
+    type?: string;
+    button_reply?: WaReply;
+    list_reply?: WaReply;
+    // The patient's answer to a call-permission request (§whatsapp calls).
+    call_permission_reply?: { response?: string; is_permanent?: boolean; expiration_timestamp?: string | number };
+  };
   image?: WaMedia;
   document?: WaMedia;
   audio?: WaMedia;
@@ -41,8 +48,9 @@ type WaValue = {
   contacts?: { wa_id?: string; profile?: { name?: string } }[];
   messages?: WaMessage[];
   statuses?: WaStatus[];
+  calls?: WaCallEvent[];
 };
-type WaWebhook = { entry?: { changes?: { value?: WaValue }[] }[] };
+type WaWebhook = { entry?: { changes?: { field?: string; value?: WaValue }[] }[] };
 
 // Flatten a WhatsApp inbound message into a storable + routable shape. For button /
 // list replies we also surface the reply id + title so the chatbot can branch.
@@ -60,6 +68,10 @@ function parseInbound(msg: WaMessage): {
     case "button":
       return { type, body: msg.button?.text ?? "", interactiveId: msg.button?.payload, interactiveTitle: msg.button?.text };
     case "interactive": {
+      if (msg.interactive?.call_permission_reply) {
+        // Its own type, so the chatbot (AI_ACTIONABLE_TYPES) never answers it.
+        return { type: "call_permission", body: permissionReplyText(msg.interactive.call_permission_reply) };
+      }
       const br = msg.interactive?.button_reply;
       const lr = msg.interactive?.list_reply;
       const title = br?.title ?? lr?.title ?? "";
@@ -136,6 +148,20 @@ export async function POST(req: Request) {
     for (const entry of body?.entry ?? []) {
       for (const change of entry?.changes ?? []) {
         const value: WaValue = change?.value ?? {};
+
+        // WhatsApp calls (§whatsapp calls): their own field, and their `statuses` are call
+        // statuses (RINGING / ACCEPTED / REJECTED), not message delivery receipts.
+        if (change?.field === "calls") {
+          for (const ev of value.calls ?? []) {
+            await onCallEvent(ev, ev.from ? contactName(value, ev.from) : undefined).catch((err) =>
+              logger.error(`WhatsApp call event ${ev.id ?? "?"} (${ev.event ?? "?"}): ${String(err)}`),
+            );
+          }
+          for (const st of (value.statuses ?? []) as WaCallStatus[]) {
+            await onCallStatus(st).catch((err) => logger.error(`WhatsApp call status ${st.id ?? "?"}: ${String(err)}`));
+          }
+          continue;
+        }
 
         for (const msg of value.messages ?? []) {
           const from = msg.from;

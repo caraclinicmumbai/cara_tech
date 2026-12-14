@@ -12,6 +12,7 @@
 // Only a converted quote has a history record: before conversion the lead's own page is
 // the live view, and a history PDF of an open quote would read as a closed file.
 import { NextResponse } from "next/server";
+import { phoneFor } from "@/lib/phoneMask";
 import { prisma } from "@/lib/prisma";
 import { currentUser, userCanAccessLead } from "@/lib/authz";
 import { can } from "@/lib/rbac";
@@ -52,7 +53,7 @@ export async function GET(
 
   let pdf: Buffer;
   try {
-    pdf = await buildPatientHistoryPdf(history);
+    pdf = await buildPatientHistoryPdf({ ...history, patientPhone: phoneFor(user.role, history.patientPhone) });
   } catch (err) {
     logger.error(`Patient history PDF build failed for quote ${quote.id}: ${String(err)}`);
     return NextResponse.json({ error: "Could not generate the history summary" }, { status: 500 });

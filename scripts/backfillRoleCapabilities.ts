@@ -91,6 +91,8 @@ const NEW_CAPABILITIES: Capability[] = [
   "billing.invoice.send",
   // Bulk lead handover, 2026-12-11.
   "leads.handover.bulk",
+  // Phone masking, 2026-12-14 (also granted by migration lead_view_phone).
+  "leads.viewPhone",
 ];
 
 /// Every capability that now gates a top-level route. A customised role missing one of
