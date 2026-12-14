@@ -7,6 +7,32 @@ Format: newest first.
 
 ---
 
+## 2026-12-14 — Telecallers call only through Cara; WhatsApp calling
+
+Merge `15f90c4` (commits `9ffef23`, `788beb2`, `33be2a3`, docs `468f392`). Two migrations,
+both applied on deploy: `20261214120000_lead_view_phone` (grants the new capability to
+customised roles) and `20261214130000_whatsapp_calling` (new `CallRecording` table). New
+capability `leads.viewPhone`. Flow docs added/updated:
+**[18-whatsapp-calling.md](flows/18-whatsapp-calling.md)** (new),
+**[19-phone-number-privacy.md](flows/19-phone-number-privacy.md)** (new),
+**[06-whatsapp-messaging.md](flows/06-whatsapp-messaging.md)**,
+**[11-inbound-call-routing.md](flows/11-inbound-call-routing.md)**.
+
+- **Patient numbers hidden from telecallers.** Every role except Telecaller / Counsellor
+  holds `leads.viewPhone`; telecallers see `+91 98XXX XX123` on every page, API, staff PDF
+  and export, and `tel:` links go to the lead instead — so the only way to reach a patient
+  is Call & record or WhatsApp call. Slack alerts no longer carry full numbers for anyone.
+  `GET /api/calls` now needs `calls.view` and is scoped to the user's leads (it returned
+  every call with the full lead record to any signed-in user).
+- **WhatsApp calling** (off until `WHATSAPP_CALLING=on`): counsellors call patients who have
+  allowed it — or ask them to — from the lead page, and answer patients calling the
+  clinic's WhatsApp number from a call dock that rings in Cara (first to answer gets it).
+  Calls are ordinary call-log rows; Meta's recording (with its own spoken disclosure) is
+  copied into Cara, transcribed and CQS-scored. **Not live yet:** calling is `NOT_SET` on
+  the number at Meta; see flow 18 → Go-live.
+- **WhatsApp inbox:** the template picker no longer pushes the chat sideways or hides its
+  Send button.
+
 ## 2026-12-11 — New sale (POS), unbilled money, audit log export, bulk lead handover
 
 Merge `511ecac` (commit `4100fc5`). No migration. New capability `leads.handover.bulk`
