@@ -16,8 +16,10 @@ import { writeAudit } from "@/lib/audit";
 import { logger } from "@/lib/logger";
 
 /// The provider that will place calls made from now on.
-export function activeProvider(): CallProvider {
-  return asProvider(process.env.CALL_PROVIDER?.trim().toLowerCase());
+export function activeProvider(): Exclude<CallProvider, "whatsapp"> {
+  // WhatsApp calls are placed from the browser (lib/whatsappCalls.ts), never by this switch.
+  const p = asProvider(process.env.CALL_PROVIDER?.trim().toLowerCase());
+  return p === "whatsapp" ? "twilio" : p;
 }
 
 /// Is outbound calling usable at all right now?

@@ -13,14 +13,19 @@
 // there. Deletion returning `false` is therefore meaningful and callers must not ignore it.
 import { fetchTwilioRecording, deleteTwilioRecording } from "@/lib/providers/twilio";
 import { fetchPlivoRecording, deletePlivoRecording } from "@/lib/providers/plivo";
+import { prisma } from "@/lib/prisma";
 
 /// Providers that can hold a recording. Matches `Call.provider`.
-export type CallProvider = "twilio" | "plivo";
+export type CallProvider = "twilio" | "plivo" | "whatsapp";
+
+/// Prefix of a `recordingUrl` that points at our own CallRecording row rather than at a
+/// provider. WhatsApp deletes call recordings after 7 days, so we keep the audio ourselves.
+export const STORED_RECORDING_PREFIX = "cara-recording:";
 
 /// Which provider a stored `Call.provider` value means, tolerating anything unexpected by
 /// falling back to Twilio — every row written before the column existed is a Twilio row.
 export function asProvider(value: string | null | undefined): CallProvider {
-  return value === "plivo" ? "plivo" : "twilio";
+  return value === "plivo" ? "plivo" : value === "whatsapp" ? "whatsapp" : "twilio";
 }
 
 /// Download a recording's audio for transcription / the in-CRM player.
@@ -33,6 +38,8 @@ export async function fetchRecording(
       return fetchTwilioRecording(recordingUrl);
     case "plivo":
       return fetchPlivoRecording(recordingUrl);
+    case "whatsapp":
+      return fetchStoredRecording(recordingUrl);
   }
 }
 
@@ -50,5 +57,27 @@ export async function deleteRecording(
       // Plivo deletes its own recordings after 30 days, so an erasure request for an older
       // call finds nothing — a 404 counts as success, not as a failed erasure.
       return deletePlivoRecording(recordingUrl);
+    case "whatsapp":
+      return deleteStoredRecording(recordingUrl);
   }
+}
+
+function storedRecordingId(recordingUrl: string): string | null {
+  return recordingUrl.startsWith(STORED_RECORDING_PREFIX) ? recordingUrl.slice(STORED_RECORDING_PREFIX.length) : null;
+}
+
+async function fetchStoredRecording(recordingUrl: string): Promise<{ buffer: Buffer; mime: string } | null> {
+  const id = storedRecordingId(recordingUrl);
+  if (!id) return null;
+  const row = await prisma.callRecording.findUnique({ where: { id }, select: { bytes: true, mime: true } });
+  return row ? { buffer: Buffer.from(row.bytes), mime: row.mime } : null;
+}
+
+/// Our own copy is the only copy once Meta's 7 days are up, so deleting the row is the
+/// erasure. A row already gone counts as erased.
+async function deleteStoredRecording(recordingUrl: string): Promise<boolean> {
+  const id = storedRecordingId(recordingUrl);
+  if (!id) return false;
+  await prisma.callRecording.deleteMany({ where: { id } });
+  return true;
 }

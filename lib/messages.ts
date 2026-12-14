@@ -120,7 +120,7 @@ export async function findOrCreateLeadByPhone(
 
 /// Persist a message and nudge any open chat window for that lead (§realtime).
 /// Every write to the thread goes through here so the live stream can't miss one.
-async function saveMessage(data: Prisma.MessageUncheckedCreateInput): Promise<Message> {
+export async function saveMessage(data: Prisma.MessageUncheckedCreateInput): Promise<Message> {
   const message = await prisma.message.create({ data });
   void publishLeadMessageEvent(message.leadId);
   return message;

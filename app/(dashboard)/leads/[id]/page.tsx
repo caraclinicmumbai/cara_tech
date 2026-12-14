@@ -5,6 +5,7 @@ import { StageSelect } from "@/components/StageSelect";
 import { TagField } from "@/components/TagField";
 import { WhatsAppChat } from "@/components/WhatsAppChat";
 import { CallButton } from "@/components/CallButton";
+import { WhatsAppCallButton } from "@/components/WhatsAppCallButton";
 import { MergeLeadButton } from "@/components/MergeLeadButton";
 import { QuotesPanel } from "@/components/QuotesPanel";
 import { isServiceWindowOpen, leadIdsSharingPhone } from "@/lib/messages";
@@ -370,6 +371,7 @@ export default async function LeadDetailPage({
         {canCall && (
           <div className="space-y-1">
             <CallButton leadId={lead.id} />
+            <WhatsAppCallButton leadId={lead.id} leadName={lead.name} />
             {lead.optedOut && !lead.assignedRep && (
               <p className="text-xs text-black/40 dark:text-white/40">
                 Manual call — automated outreach stays suppressed for this opted-out lead.

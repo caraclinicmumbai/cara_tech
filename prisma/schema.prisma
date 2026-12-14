@@ -381,7 +381,7 @@ model Call {
   // This is not bookkeeping: deleting a recording is how a DPDP erasure request is honoured
   // (§compliance C3). Without this column, erasure silently stops working for everything
   // recorded before the provider switch, and stays broken until somebody exercises the right.
-  provider     String  @default("twilio") // twilio | plivo
+  provider     String  @default("twilio") // twilio | plivo | whatsapp
   cqs          Int? // Conversation Quality Score 0–100, judged by Claude (§3.1)
   cqsBreakdown Json? // per-dimension scores + objection type + summary
 
@@ -396,6 +396,10 @@ model Call {
   handledById String?
   handledBy   SalesRep? @relation("CallHandler", fields: [handledById], references: [id], onDelete: SetNull)
 
+  // A WhatsApp call's recording, kept in our own database: Meta deletes it 7 days after
+  // the call (lib/whatsappCalls.ts). `recordingUrl` then points at this row.
+  storedRecording CallRecording?
+
   createdAt DateTime @default(now())
 
   @@index([leadId])
@@ -403,6 +407,20 @@ model Call {
   // The call log pages newest-first and filters by who handled the call (lib/callList.ts).
   @@index([createdAt])
   @@index([handledById, createdAt])
+}
+
+/// The audio of a call whose provider does not keep it for us — today only WhatsApp, which
+/// deletes its recordings 7 days after the call. Stored as bytes like IntakePhoto (an Opus
+/// call is ~1 MB per 10 minutes). Deleting the row IS deleting the recording, which is what
+/// a DPDP erasure does (lib/providers/recordings.ts).
+model CallRecording {
+  id        String   @id @default(cuid())
+  callId    String   @unique
+  call      Call     @relation(fields: [callId], references: [id], onDelete: Cascade)
+  mime      String
+  size      Int
+  bytes     Bytes
+  createdAt DateTime @default(now())
 }
 
 /// A staff note / review on a lead (§notes). Free-text, human-authored context that
