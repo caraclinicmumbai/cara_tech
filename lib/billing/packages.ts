@@ -493,7 +493,7 @@ export async function packageView(id: string) {
   const p = await prisma.patientPackage.findUnique({
     where: { id },
     include: {
-      lead: { select: { id: true, name: true, phone: true } },
+      lead: { select: { id: true, name: true } },
       items: { include: { events: { orderBy: { createdAt: "asc" } } } },
       changes: { orderBy: { requestedAt: "desc" } },
     },

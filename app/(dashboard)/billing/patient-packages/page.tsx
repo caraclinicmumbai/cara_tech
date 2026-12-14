@@ -2,13 +2,14 @@ import Link from "next/link";
 import { requireCapability } from "@/lib/authz";
 import { prisma } from "@/lib/prisma";
 import { packagesForLead } from "@/lib/billing/packages";
+import { phoneFor } from "@/lib/phoneMask";
 
 export const dynamic = "force-dynamic";
 
 // Find a patient's packages (§3.4 PKG05). For the clinical team as much as the desk:
 // sessions left, booked and used — no payment details here.
 export default async function PatientPackagesPage({ searchParams }: { searchParams: Promise<{ [k: string]: string | string[] | undefined }> }) {
-  await requireCapability("billing.package.view");
+  const user = await requireCapability("billing.package.view");
   const sp = await searchParams;
   const q = typeof sp.q === "string" ? sp.q.trim() : "";
   const digits = q.replace(/\D/g, "");
@@ -40,7 +41,7 @@ export default async function PatientPackagesPage({ searchParams }: { searchPara
         {rows.map(({ lead, pkgs }) => (
           <div key={lead.id} className="space-y-1 border-t border-black/10 pt-2 dark:border-white/10">
             <div className="font-medium">
-              {lead.name} <span className="cara-note">{lead.phone}</span>
+              {lead.name} <span className="cara-note">{phoneFor(user.role, lead.phone)}</span>
             </div>
             {pkgs.map((p) => (
               <div key={p.id} className="text-sm">

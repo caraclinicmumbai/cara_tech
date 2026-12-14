@@ -9,6 +9,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { currentUser, canSeeLead } from "@/lib/authz";
+import { phoneFor } from "@/lib/phoneMask";
 import { can } from "@/lib/rbac";
 import { ensurePermissions } from "@/lib/permissions";
 import { isServiceWindowOpen } from "@/lib/messages";
@@ -99,7 +100,7 @@ export default async function WhatsAppPage({
                     </span>
                   </div>
                   <p className="truncate text-xs text-cara-muted">
-                    {visible.phone}
+                    {phoneFor(viewer.role, visible.phone)}
                     {visible.assignedRep?.name ? ` · ${visible.assignedRep.name}` : ""}
                   </p>
                 </div>
@@ -120,7 +121,7 @@ export default async function WhatsAppPage({
                   optedOut={visible.optedOut}
                   leadContext={{
                     name: visible.name,
-                    phone: visible.phone,
+                    phone: phoneFor(viewer.role, visible.phone),
                     interest: visible.interest,
                     treatment: visible.tag,
                     repName: visible.assignedRep?.name ?? null,

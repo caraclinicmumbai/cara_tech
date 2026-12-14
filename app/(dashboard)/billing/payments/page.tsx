@@ -6,6 +6,7 @@ import { istDateKey, formatIst } from "@/lib/datetime";
 import { paymentQueue, MODE_LABELS, BASIS_LABELS } from "@/lib/billing/payments";
 import { invoicesForPayments } from "@/lib/billing/unbilled";
 import { VerifyTransfer, VerifyDo } from "@/components/billing/PaymentReview";
+import { phoneFor } from "@/lib/phoneMask";
 
 export const dynamic = "force-dynamic";
 
@@ -84,7 +85,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
                   {l.name}
                 </Link>{" "}
                 <span className="cara-note">
-                  {l.phone}
+                  {phoneFor(user.role, l.phone)}
                   {l.email ? ` · ${l.email}` : ""}
                 </span>
               </li>

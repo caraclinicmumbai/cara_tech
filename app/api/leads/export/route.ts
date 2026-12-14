@@ -10,6 +10,7 @@ import { IMPORT_SUMMARY_AUTHOR } from "@/lib/leadRemarks";
 import { prisma } from "@/lib/prisma";
 import { requireApiCapability } from "@/lib/apiAuth";
 import { currentUser, leadWhereForUser } from "@/lib/authz";
+import { phoneFor } from "@/lib/phoneMask";
 import { writeAudit } from "@/lib/audit";
 import { isConnectedCall } from "@/lib/callList";
 import { callOutcomeLabel } from "@/lib/clickToCallLog";
@@ -139,7 +140,7 @@ export async function GET(req: Request) {
     const lastAt = last ? istDateTimeLocal(last.createdAt).split("T") : null;
 
     return [
-      l.id, l.name, l.phone, l.email, l.interest, l.stage, l.status, l.tag, l.source, l.campaign,
+      l.id, l.name, phoneFor(user.role, l.phone), l.email, l.interest, l.stage, l.status, l.tag, l.source, l.campaign,
       l.assignedRep?.name ?? "", l.createdAt.toISOString(),
       due ? istStamp(due) : "",
       lastAt?.[0] ?? "",
@@ -152,7 +153,7 @@ export async function GET(req: Request) {
         ? ""
         : yesNo(lost && closedByPerson.has(l.id)),
       lost ? [l.lostTag, l.lostReason].filter(Boolean).join(" — ") : "",
-      l.alternatePhone,
+      l.alternatePhone ? phoneFor(user.role, l.alternatePhone) : l.alternatePhone,
       yesNo(leadQuotes.length > 0),
       treatments.join("; "),
       priced.length ? quoteTotal : "",

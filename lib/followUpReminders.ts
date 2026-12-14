@@ -18,6 +18,7 @@ import { notifyRep, notifyUser } from "@/lib/notifications";
 import { sendSlack, isSlackConfigured, repSlackTarget } from "@/lib/slack";
 import { formatIst } from "@/lib/datetime";
 import { logger } from "@/lib/logger";
+import { maskPhone } from "@/lib/phoneMask";
 
 /// How late a step may be and still earn a reminder. Past this it's not a reminder,
 /// it's an archaeology report — the overdue marker in the table covers those, and
@@ -155,7 +156,7 @@ async function notifySlack(
     const link = base ? ` <${base}/leads/${step.leadId}|Open lead>` : "";
     const who = rep?.slackUserId ? `<@${rep.slackUserId}>` : (rep?.name ?? "counsellor");
     await sendSlack({
-      text: `⏰ *Follow-up due* — ${step.lead.name} (${step.lead.phone})\n${step.title} · due ${when} · ${who}${link}`,
+      text: `⏰ *Follow-up due* — ${step.lead.name} (${maskPhone(step.lead.phone)})\n${step.title} · due ${when} · ${who}${link}`,
       // Their own channel or a DM when we can address them, the shared channel otherwise.
       channel: repSlackTarget(rep),
     });

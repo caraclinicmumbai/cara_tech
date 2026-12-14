@@ -7,6 +7,7 @@ import type { Lead } from "@prisma/client";
 import { getSalesHead } from "@/lib/salesReps";
 import { isSlackConfigured, repSlackTarget, sendSlack } from "@/lib/slack";
 import { logger } from "@/lib/logger";
+import { maskPhone } from "@/lib/phoneMask";
 
 /// CQS at/above this is "exceptional" → ping the sales head. Default 90.
 function highThreshold(): number {
@@ -48,7 +49,9 @@ export async function notifySalesHead(
     ? "A standout conversation — may be worth your personal touch to close."
     : "This call scored very low — worth a review.";
 
-  const phoneLink = `<tel:${lead.phone}|${lead.phone}>`;
+  // Never the full number in Slack (§leads.viewPhone): a channel can't tell who's
+  // reading, and the call has to go through Cara to be logged and recorded.
+  const phoneLink = maskPhone(lead.phone);
   const base = (process.env.TWILIO_PUBLIC_BASE ?? process.env.NEXTAUTH_URL ?? "").replace(/\/$/, "");
   const leadLink = base ? ` · <${base}/leads/${lead.id}|Open lead>` : "";
 

@@ -12,6 +12,7 @@ import { MODE_LABELS } from "@/lib/billing/payments";
 import { BillEditor } from "@/components/billing/BillEditor";
 import { PosCheckout } from "@/components/billing/PosCheckout";
 import { StartBill } from "@/components/billing/StartBill";
+import { phoneFor } from "@/lib/phoneMask";
 
 export const dynamic = "force-dynamic";
 
@@ -115,7 +116,7 @@ export default async function PosPage({ searchParams }: { searchParams: Promise<
           </Link>
           <div className="cara-eyebrow">New sale</div>
           <h1 className="cara-title">{lead.name}</h1>
-          <p className="cara-note">{lead.phone}</p>
+          <p className="cara-note">{phoneFor(user.role, lead.phone)}</p>
         </div>
         {drafts.length > 0 && (
           <div className="cara-card space-y-2 p-5">
@@ -180,7 +181,7 @@ export default async function PosPage({ searchParams }: { searchParams: Promise<
                   {l.name}
                 </Link>{" "}
                 <span className="cara-note">
-                  {l.phone}
+                  {phoneFor(user.role, l.phone)}
                   {l.email ? ` · ${l.email}` : ""}
                 </span>
               </li>

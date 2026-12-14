@@ -14,6 +14,7 @@ import { writeAudit } from "@/lib/audit";
 import { sendSlack, isSlackConfigured, repSlackTarget } from "@/lib/slack";
 import { notifyRep, notifyUser } from "@/lib/notifications";
 import { logger } from "@/lib/logger";
+import { maskPhone } from "@/lib/phoneMask";
 import { ASSIGNABLE_REP } from "@/lib/salesReps";
 
 export class OwnershipError extends Error {}
@@ -109,7 +110,7 @@ export async function handoverLead(input: {
       leadId: lead.id,
     });
   }
-  await dm(repSlackTarget(toRep), `🔁 You've been handed lead *${lead.name}* (${lead.phone})${reason ? ` — ${reason}` : ""}.`);
+  await dm(repSlackTarget(toRep), `🔁 You've been handed lead *${lead.name}* (${maskPhone(lead.phone)})${reason ? ` — ${reason}` : ""}.`);
   logger.info(`Lead ${lead.id} handed to rep ${toRep.id} by ${input.actor.email ?? "?"}${crossBranch ? " (cross-branch)" : ""}`);
   return { crossBranch, toRepName: toRep.name };
 }
@@ -260,7 +261,7 @@ export async function grantLeadAccess(input: {
   });
   await dm(
     repSlackTarget(grantee.salesRep),
-    `🔓 You've been granted temporary access to lead *${lead.name}* (${lead.phone})${expiresAt ? ` until ${expiresAt.toDateString()}` : ""}${reason ? ` — ${reason}` : ""}.`,
+    `🔓 You've been granted temporary access to lead *${lead.name}* (${maskPhone(lead.phone)})${expiresAt ? ` until ${expiresAt.toDateString()}` : ""}${reason ? ` — ${reason}` : ""}.`,
   );
   logger.info(`Access to lead ${lead.id} granted to user ${grantee.id} by ${input.actor.email ?? "?"}`);
 }

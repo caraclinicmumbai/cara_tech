@@ -9,6 +9,7 @@ import { can } from "@/lib/rbac";
 import { buildQuotePdf, quoteRef } from "@/lib/quotePdf";
 import { getBranchQuoteInfo } from "@/lib/branches";
 import { writeAudit } from "@/lib/audit";
+import { phoneFor } from "@/lib/phoneMask";
 
 export async function GET(
   req: Request,
@@ -39,7 +40,9 @@ export async function GET(
     createdAt: quote.createdAt,
     expiresAt: quote.expiresAt,
     leadName: quote.lead.name,
-    leadPhone: quote.lead.phone,
+    // A staff download: masked without leads.viewPhone. The copy sent to the patient is
+    // built in quoteActions and carries the real number.
+    leadPhone: phoneFor(user.role, quote.lead.phone),
     branch: await getBranchQuoteInfo(quote.branchId),
   });
 

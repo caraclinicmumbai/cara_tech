@@ -22,6 +22,7 @@ import { startClickToCall, isCallingConfigured } from "@/lib/providers/calling";
 import { cancelUpcomingForLead } from "@/lib/scheduling/booking";
 import { deleteRecording } from "@/lib/providers/recordings";
 import { toDialable } from "@/lib/phone";
+import { canViewPhone, maskPhone } from "@/lib/phoneMask";
 import { beginConsultation } from "@/lib/presence";
 import { cancelScheduledCalls } from "@/lib/queue";
 import { writeAudit, auditLeadFieldUpdate, auditLeadFieldChanges } from "@/lib/audit";
@@ -180,7 +181,12 @@ export async function callLeadAndRecord(
   const repDial = toDialable(rep.phone);
   if (!repDial.ok) return { ok: false, error: `Your number ${repDial.reason}` };
   const leadDial = toDialable(lead.phone);
-  if (!leadDial.ok) return { ok: false, error: `This lead's number ${leadDial.reason}` };
+  if (!leadDial.ok) {
+    // The reason quotes the number, so a role that can't see it gets the gist only.
+    return canViewPhone(user.role)
+      ? { ok: false, error: `This lead's number ${leadDial.reason}` }
+      : { ok: false, error: `This lead's number (${maskPhone(lead.phone)}) can't be dialled — ask a manager to correct it.` };
+  }
 
   const res = await startClickToCall(repDial.e164, leadId, rep.id, { id: user.id, email: user.email });
   if (!res.ok) return { ok: false, error: res.error };
@@ -279,14 +285,23 @@ export async function editLead(
   const name = input.name.trim();
   const email = (input.email ?? "").trim() || null;
   const interest = (input.interest ?? "").trim() || null;
-  const alternatePhone = (input.alternatePhone ?? "").trim().slice(0, 40) || null;
+  let alternatePhone = (input.alternatePhone ?? "").trim().slice(0, 40) || null;
   if (!name) return { ok: false, error: "Name is required" };
   if (!input.phone.trim()) return { ok: false, error: "Phone is required" };
+
+  // A role without `leads.viewPhone` was shown masked numbers, and the forms send back
+  // what they were shown. The mask coming back unchanged means "unchanged", not a new
+  // number. A number they typed themselves is a real edit and goes through as usual.
+  const masked = !canViewPhone(user.role);
+  const keepPhone = masked && input.phone.trim() === maskPhone(before.phone);
+  if (masked && before.alternatePhone && alternatePhone === maskPhone(before.alternatePhone)) {
+    alternatePhone = before.alternatePhone;
+  }
 
   // Store the number in the shape a carrier accepts, and refuse one nobody can
   // reach — a staff edit is the one place we can catch a bad number while the
   // person who knows the patient is still looking at the screen.
-  const dial = toDialable(input.phone);
+  const dial = keepPhone ? ({ ok: true, e164: before.phone } as const) : toDialable(input.phone);
   if (!dial.ok) return { ok: false, error: `Phone ${dial.reason}` };
   const phone = dial.e164;
 

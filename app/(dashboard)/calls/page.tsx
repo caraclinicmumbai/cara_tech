@@ -2,6 +2,7 @@ import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { formatIst } from "@/lib/datetime";
 import { currentUser, leadWhereForUser } from "@/lib/authz";
+import { phoneFor } from "@/lib/phoneMask";
 import { callOutcomeLabel } from "@/lib/clickToCallLog";
 import { callTypeLabel, isInboundCallType } from "@/lib/inboundCallLog";
 import { AutoRefresh } from "@/components/AutoRefresh";
@@ -100,7 +101,7 @@ export default async function CallsPage({
                     {call.lead.name}
                   </Link>
                 </td>
-                <td className="whitespace-nowrap tabular-nums text-cara-muted">{call.lead.phone}</td>
+                <td className="whitespace-nowrap tabular-nums text-cara-muted">{phoneFor(user?.role, call.lead.phone)}</td>
                 <td>
                   {isInboundCallType(call.callType) ? (
                     <span

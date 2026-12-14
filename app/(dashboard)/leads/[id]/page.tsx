@@ -13,6 +13,7 @@ import { FollowUpField } from "@/components/FollowUpField";
 import { FollowUpList } from "@/components/FollowUpList";
 import { BackToLeads } from "@/components/BackToLeads";
 import { currentUser, canSeeLead } from "@/lib/authz";
+import { phoneFor } from "@/lib/phoneMask";
 import { can, leadScope } from "@/lib/rbac";
 import { summariseQuotes } from "@/lib/quotes";
 import { getPipeline } from "@/lib/pipeline";
@@ -162,6 +163,11 @@ export default async function LeadDetailPage({
     notFound();
   }
 
+  // §leads.viewPhone — a role without it sees masked numbers everywhere on this page,
+  // including the props handed to client components (they ride in the RSC payload).
+  const shownPhone = phoneFor(viewer.role, lead.phone);
+  const shownAltPhone = lead.alternatePhone ? phoneFor(viewer.role, lead.alternatePhone) : null;
+
   // §whatsapp — the conversation belongs to the NUMBER, not to this record. Where a
   // patient has been filed more than once, every record shows the one complete thread
   // (inbound replies are routed to the oldest record, so the others used to look
@@ -259,7 +265,16 @@ export default async function LeadDetailPage({
   const leadCampaign = await getLeadCampaign(lead.id);
   const canManageCampaigns = can(viewer.role, "campaigns.manage");
   // Appointment events are audited against the appointment; readLeadHistory folds them in.
-  const changeHistory = await readLeadHistory(lead.id);
+  // Phone edits record the old and new number; mask them like the rest of the page.
+  const changeHistory = (await readLeadHistory(lead.id)).map((e) =>
+    e.field === "phone" || e.field === "alternatePhone"
+      ? {
+          ...e,
+          oldValue: e.oldValue == null ? e.oldValue : phoneFor(viewer.role, e.oldValue),
+          newValue: e.newValue == null ? e.newValue : phoneFor(viewer.role, e.newValue),
+        }
+      : e,
+  );
   // §3 (3.1/3.3) — the patient's visits, plans and intake forms.
   const scheduling = can(viewer!.role, "appointments.view") ? await leadSchedulingTimeline(lead.id, viewer!) : null;
   // Staff notes / comments (§notes). Author or a manager (all-leads scope) may delete.
@@ -308,7 +323,7 @@ export default async function LeadDetailPage({
           <LeadNameField
             leadId={lead.id}
             name={lead.name}
-            phone={lead.phone}
+            phone={shownPhone}
             email={lead.email}
             interest={lead.interest}
             canEdit={canEditLead}
@@ -385,7 +400,7 @@ export default async function LeadDetailPage({
             <div>
               <span className="font-medium">Possible duplicate</span> of an existing lead —{" "}
               <Link href={`/leads/${lead.duplicateOf.id}`} className="font-medium underline">
-                {lead.duplicateOf.name} ({lead.duplicateOf.phone})
+                {lead.duplicateOf.name} ({phoneFor(viewer.role, lead.duplicateOf.phone)})
               </Link>
               . No AI call was placed; review/merge before contacting.
               {lead.duplicateOf.assignedRep ? (
@@ -478,8 +493,8 @@ export default async function LeadDetailPage({
               </span>
             }
           />
-          <Field label="Phone" value={lead.phone} />
-          {lead.alternatePhone && <Field label="Alternate number" value={lead.alternatePhone} />}
+          <Field label="Phone" value={shownPhone} />
+          {shownAltPhone && <Field label="Alternate number" value={shownAltPhone} />}
           <Field label="Email" value={lead.email} />
           <Field
             label="Source"
@@ -501,8 +516,8 @@ export default async function LeadDetailPage({
           <LeadEditForm
             leadId={lead.id}
             name={lead.name}
-            phone={lead.phone}
-            alternatePhone={lead.alternatePhone}
+            phone={shownPhone}
+            alternatePhone={shownAltPhone}
             email={lead.email}
             interest={lead.interest}
           />
@@ -714,7 +729,7 @@ export default async function LeadDetailPage({
           // are pre-filled instead of retyped (§3.1.3).
           leadContext={{
             name: lead.name,
-            phone: lead.phone,
+            phone: shownPhone,
             interest: lead.interest,
             treatment: lead.tag,
             repName: lead.assignedRep?.name ?? null,

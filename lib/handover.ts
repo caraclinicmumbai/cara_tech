@@ -16,6 +16,7 @@ import { grantCoverAccess, COVER_GRANT_DAYS } from "@/lib/leadOwnership";
 import { notifyRep } from "@/lib/notifications";
 import { managerSlackTarget } from "@/lib/presence";
 import { logger } from "@/lib/logger";
+import { maskPhone } from "@/lib/phoneMask";
 
 function truncate(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max)}…` : s;
@@ -115,8 +116,9 @@ export function buildEscalationMessage(opts: {
 }): { text: string; blocks: unknown[] } {
   const { lead, fired, assignee, transcript, cqs, hot, coveringFor } = opts;
   const base = process.env.NEXTAUTH_URL;
-  const telPhone = lead.phone.replace(/[^\d+]/g, "");
-  const phoneLink = `<tel:${telPhone}|📞 ${lead.phone}>`;
+  // Never the full number in Slack (§leads.viewPhone): a channel can't tell who's
+  // reading, and the call has to go through Cara to be logged and recorded.
+  const phoneLink = `📞 ${maskPhone(lead.phone)}`;
   const cqsTag = typeof cqs === "number" ? ` — CQS ${cqs}` : "";
   const header = hot ? `🔥 Hot lead — close now${cqsTag}` : "🤝 Handover to sales";
 
@@ -180,8 +182,8 @@ export function buildEscalationMessage(opts: {
 
   // Fallback plain text (shown in notifications / if blocks unsupported).
   const text = hot
-    ? `🔥 Hot lead${cqsTag} — ${lead.name} (${lead.phone}) — prioritise the close`
-    : `🤝 Handover to sales — ${lead.name} (${lead.phone}): ${fired.map((f) => f.label).join("; ")}`;
+    ? `🔥 Hot lead${cqsTag} — ${lead.name} (${maskPhone(lead.phone)}) — prioritise the close`
+    : `🤝 Handover to sales — ${lead.name} (${maskPhone(lead.phone)}): ${fired.map((f) => f.label).join("; ")}`;
   return { text, blocks };
 }
 
@@ -283,7 +285,7 @@ export async function notifyHandover(
     await sendSlack({
       channel: managerTarget,
       text:
-        `🚨 Hot lead *${lead.name}* (${lead.phone}) arrived while ${rep?.name ?? "the counsellor"} was in consultation — ` +
+        `🚨 Hot lead *${lead.name}* (${maskPhone(lead.phone)}) arrived while ${rep?.name ?? "the counsellor"} was in consultation — ` +
         `${cover ? `${cover.name} is covering (${rep?.name ?? "the owner"} still owns it)` : "nobody else is free"}. Please make sure it's picked up.`,
     }).catch(() => {});
   }

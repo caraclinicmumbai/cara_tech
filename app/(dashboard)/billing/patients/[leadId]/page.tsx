@@ -15,6 +15,7 @@ import { transfersForLead } from "@/lib/billing/transfers";
 import { unitBalances } from "@/lib/billing/packages";
 import { leadHasMoney } from "@/lib/billing/payments";
 import { TransfersPanel, MergeReview } from "@/components/billing/TransfersPanel";
+import { phoneFor } from "@/lib/phoneMask";
 
 export const dynamic = "force-dynamic";
 
@@ -132,7 +133,7 @@ export default async function PatientMoneyPage({ params }: { params: Promise<{ l
           <div className="cara-eyebrow">Patient money</div>
           <h1 className="cara-title">{money.name}</h1>
           <p className="cara-note">
-            {money.phone}
+            {phoneFor(user.role, money.phone)}
             {canSeeLead && (
               <>
                 {" · "}

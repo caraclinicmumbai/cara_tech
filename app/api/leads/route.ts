@@ -6,6 +6,7 @@ import { createLeadSchema } from "@/lib/contracts";
 import { ingestLead } from "@/lib/leadIntake";
 import { requireApiCapability } from "@/lib/apiAuth";
 import { currentUser, leadWhereForUser } from "@/lib/authz";
+import { phoneFor, withPhoneFor } from "@/lib/phoneMask";
 
 export async function GET() {
   const { denied } = await requireApiCapability("leads.view");
@@ -17,7 +18,13 @@ export async function GET() {
     orderBy: { createdAt: "desc" },
     include: { calls: { orderBy: { createdAt: "desc" } } },
   });
-  return NextResponse.json(leads);
+  // §leads.viewPhone — the API hands out no more than the pages do.
+  return NextResponse.json(
+    leads.map((l) => ({
+      ...withPhoneFor(user!.role, l),
+      alternatePhone: l.alternatePhone ? phoneFor(user!.role, l.alternatePhone) : null,
+    })),
+  );
 }
 
 export async function POST(req: Request) {

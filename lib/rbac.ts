@@ -49,6 +49,10 @@ export const CAPABILITIES = [
   // reason (audited). Anyone who works leads.
   "leads.edit",
   "leads.call",
+  // See a patient's full phone number. Without it the number is masked everywhere
+  // (lib/phoneMask.ts) and the only way to reach the patient is through Cara — click-to-
+  // call or WhatsApp — so every call is logged and recorded. Telecallers don't get it.
+  "leads.viewPhone",
   "leads.whatsapp",
   "leads.merge",
   "leads.markLost",
@@ -246,6 +250,7 @@ export const CAPABILITY_GROUPS: {
       { key: "leads.editTag", label: "Edit tag / interest" },
       { key: "leads.edit", label: "Edit details (name/phone/email)" },
       { key: "leads.call", label: "Click-to-call" },
+      { key: "leads.viewPhone", label: "See full patient phone numbers" },
       { key: "leads.whatsapp", label: "Send WhatsApp" },
       { key: "leads.merge", label: "Merge duplicates" },
       { key: "leads.markLost", label: "Mark lost" },
@@ -386,6 +391,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "leads.editTag",
     "leads.edit",
     "leads.call",
+    "leads.viewPhone",
     "leads.whatsapp",
     "leads.merge",
     "leads.markLost",
@@ -450,6 +456,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "leads.editTag",
     "leads.edit",
     "leads.call",
+    "leads.viewPhone",
     "leads.whatsapp",
     "leads.merge",
     "leads.markLost",
@@ -488,6 +495,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "leads.editTag",
     "leads.edit",
     "leads.call",
+    "leads.viewPhone",
     "leads.whatsapp",
     "leads.merge",
     "leads.markLost",
@@ -551,6 +559,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
     "leads.editTag",
     "leads.edit",
     "leads.call",
+    "leads.viewPhone",
     "leads.whatsapp",
     "leads.merge",
     "leads.markLost",
@@ -604,6 +613,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
   //    journey page is their whole view of the patient, by design. ──
   doctor: [
     "postsales.view",
+    "leads.viewPhone",
     "postsales.manage",
     "postsales.checkins",
     "appointments.view",
@@ -615,6 +625,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
   ],
   ot_team: [
     "postsales.view",
+    "leads.viewPhone",
     // The OT team drives Pre-Op → Surgery Done and records the surgery date.
     "postsales.manage",
     "appointments.view",
@@ -623,6 +634,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
   ],
   post_sales_consultant: [
     "postsales.view",
+    "leads.viewPhone",
     "postsales.manage",
     "postsales.checkins",
     "appointments.view",
@@ -635,6 +647,7 @@ const CAPS: Record<Exclude<Role, "crm_admin">, Capability[]> = {
   ],
   accounts: [
     "billing.prepaid.view",
+    "leads.viewPhone",
     "billing.payment.record",
     "billing.payment.verify",
     "billing.emi.verify",

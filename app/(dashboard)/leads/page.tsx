@@ -10,6 +10,7 @@ import { getPipeline } from "@/lib/pipeline";
 import { parseLeadListParams, leadListWhere, LEADS_PAGE_SIZE } from "@/lib/leadList";
 import { formatIst, formatIstDate, istDateKey } from "@/lib/datetime";
 import { currentUser, leadWhereForUser } from "@/lib/authz";
+import { phoneFor } from "@/lib/phoneMask";
 import { can } from "@/lib/rbac";
 import { visualStatus } from "@/lib/followups";
 import { WON_QUOTE_STATUSES, isQuoteOpen, type QuoteStatus } from "@/lib/quoteStages";
@@ -162,7 +163,7 @@ export default async function LeadsPage({
   const rows: LeadRow[] = leads.map((l) => ({
     id: l.id,
     name: l.name,
-    phone: l.phone,
+    phone: phoneFor(user?.role, l.phone),
     source: l.source,
     campaign: l.campaign,
     adId: l.adId,
