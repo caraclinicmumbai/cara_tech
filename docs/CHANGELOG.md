@@ -7,6 +7,15 @@ Format: newest first.
 
 ---
 
+## 2026-12-21 — Item dropdown on New sale and bills
+
+Merge `ab50caa` (commit `5cf29ff`). No migration. Flow doc updated:
+**[17-billing-invoicing.md](flows/17-billing-invoicing.md)**.
+
+- The item picker on New sale and the bill page is a dropdown: clicking it lists everything
+  on sale at the branch (packages first, then items by category); typing narrows it.
+  Before, nothing showed until two letters were typed.
+
 ## 2026-12-21 — Patient ID, shared numbers review, quote list vs price list
 
 Merge `17781be` (commits `4b4e8a4`, `33f4b3c`, `6f0ef59`). Three migrations, applied on
