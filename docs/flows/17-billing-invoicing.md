@@ -635,7 +635,11 @@ took a ₹5,000 payment with no bill, and then couldn't find "its invoice" anywh
 
 One screen: find the patient → **Start sale** at a branch (or from an open quote, or carry
 on a sale already started) → add services and packages from the price list (the ordinary
-`BillEditor`: quantities, final price with reason, discounts, GST) → **Payment** → one
+`BillEditor`: quantities, final price with reason, discounts, GST). The item picker is a
+dropdown: clicking it lists everything on sale at that branch, packages first, then items
+grouped by category; typing narrows it (every word, any order, name/code/category), and
+arrow keys + Enter pick (2026-12-21; it was a search box that showed nothing until two
+letters were typed) → **Payment** → one
 button, *Take ₹X & issue invoice*, which lands on the issued invoice.
 
 The till (`components/billing/PosCheckout.tsx`) offers the patient's own available money
