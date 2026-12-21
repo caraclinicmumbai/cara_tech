@@ -204,10 +204,10 @@ function AddItem({ billId, options, packages }: { billId: string; options: ItemO
 
   return (
     <div className="space-y-2">
-      <div className="relative max-w-2xl">
+      <div className="max-w-2xl">
         <input
           className="cara-input"
-          placeholder={`Add a service, product or package — click to browse, or type to search (${all.length} on sale here)`}
+          placeholder={`Add an item or package (${all.length} on sale)`}
           value={q}
           disabled={pending}
           role="combobox"
@@ -244,7 +244,9 @@ function AddItem({ billId, options, packages }: { billId: string; options: ItemO
           <ul
             id={listId}
             role="listbox"
-            className="absolute z-20 mt-1 max-h-80 w-full overflow-y-auto rounded border border-black/15 bg-background py-1 text-sm shadow-lg dark:border-white/20"
+            // In the page flow, not floating: the Items card scrolls sideways for its wide
+            // table, which would clip a floating list at the card's edge.
+            className="mt-1 max-h-80 w-full overflow-y-auto rounded border border-black/15 bg-cara-surface py-1 text-sm shadow-sm dark:border-white/20"
           >
             {shown.map((o, i) => (
               <Fragment key={`${o.kind}:${o.id}`}>
@@ -258,7 +260,8 @@ function AddItem({ billId, options, packages }: { billId: string; options: ItemO
                   id={`${listId}-${i}`}
                   role="option"
                   aria-selected={i === active}
-                  className={`flex cursor-pointer items-baseline justify-between gap-3 px-3 py-1.5 ${i === active ? "bg-black/5 dark:bg-white/10" : ""}`}
+                  // Narrow screens: the price goes under the name, or it squeezes the name out.
+                  className={`flex cursor-pointer flex-col gap-0.5 px-3 py-1.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3 ${i === active ? "bg-black/5 dark:bg-white/10" : ""}`}
                   onMouseEnter={() => setActive(i)}
                   // mousedown, not click: it fires before the input's blur.
                   onMouseDown={(e) => {
@@ -267,7 +270,7 @@ function AddItem({ billId, options, packages }: { billId: string; options: ItemO
                   }}
                 >
                   <span className="min-w-0">
-                    <span className="block truncate">
+                    <span className="block sm:truncate">
                       {o.kind === "package" && <span className="cara-badge cara-badge-info">Package</span>} {o.name}{" "}
                       <span className="cara-note font-mono">{o.code}</span>
                     </span>
@@ -277,7 +280,7 @@ function AddItem({ billId, options, packages }: { billId: string; options: ItemO
                       q.trim() && <span className="cara-note block truncate">{o.group}</span>
                     )}
                   </span>
-                  <span className="cara-note shrink-0 whitespace-nowrap tabular-nums">{o.note}</span>
+                  <span className="cara-note whitespace-nowrap tabular-nums sm:shrink-0">{o.note}</span>
                 </li>
               </Fragment>
             ))}
