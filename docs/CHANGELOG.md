@@ -7,6 +7,13 @@ Format: newest first.
 
 ---
 
+## 2026-12-21 — Item dropdown fix
+
+Merge `b3eac09` (commit `96ab167`). No migration, no flow doc change.
+
+- The item dropdown opened behind the Items card's edge and showed as a thin sliver; it
+  now opens inside the card. On phones the price sits under the item name.
+
 ## 2026-12-21 — Item dropdown on New sale and bills
 
 Merge `ab50caa` (commit `5cf29ff`). No migration. Flow doc updated:
