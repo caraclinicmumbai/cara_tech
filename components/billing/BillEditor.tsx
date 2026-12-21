@@ -5,7 +5,7 @@
 // discounts — never a tax amount. Issuing sends the exact calculation the person is
 // looking at (its hash): if anything changed underneath, the server refuses rather than
 // charge a total nobody reviewed.
-import { Fragment, useMemo, useState, useTransition, type ReactNode } from "react";
+import { Fragment, useId, useMemo, useState, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -22,7 +22,7 @@ import {
 } from "@/app/(dashboard)/billing/bills/actions";
 import type { BillView } from "@/lib/billing/bills";
 
-export type ItemOption = { id: string; code: string; name: string; price: string; priceMode: string; unit: string; gstRate: string };
+export type ItemOption = { id: string; code: string; name: string; category: string; price: string; priceMode: string; unit: string; gstRate: string };
 export type PackageOption = { id: string; code: string; name: string; total: string; summary: string };
 
 type Result = { ok: boolean; error?: string; info?: string };
@@ -151,64 +151,145 @@ function LineRow({ bill, line, calc, editable }: { bill: BillView; line: BillVie
   );
 }
 
+type Pickable =
+  | { kind: "item"; id: string; name: string; code: string; group: string; note: string }
+  | { kind: "package"; id: string; name: string; code: string; group: string; note: string; summary: string };
+
+/// The item picker: a dropdown of everything on sale at this branch, grouped by category
+/// (packages first), that narrows as you type. Every word typed must appear in the name,
+/// code or category, in any order; names that start with the query rank first.
 function AddItem({ billId, options, packages }: { billId: string; options: ItemOption[]; packages: PackageOption[] }) {
   const { run, pending, msg } = useRun();
+  const listId = useId();
   const [q, setQ] = useState("");
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+
+  const all = useMemo<Pickable[]>(
+    () => [
+      ...packages
+        .map((o) => ({ kind: "package" as const, id: o.id, name: o.name, code: o.code, group: "Packages", note: `${inr(o.total)} + GST`, summary: o.summary }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+      ...options
+        .map((o) => ({
+          kind: "item" as const,
+          id: o.id,
+          name: o.name,
+          code: o.code,
+          group: o.category || "Other",
+          note: `${inr(o.price)} ${o.priceMode === "inclusive" ? "incl." : "+"} ${o.gstRate}% / ${o.unit}`,
+        }))
+        .sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name)),
+    ],
+    [options, packages],
+  );
+
   const shown = useMemo(() => {
+    const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return all;
     const t = q.trim().toLowerCase();
-    if (t.length < 2) return [];
-    return options.filter((o) => o.name.toLowerCase().includes(t) || o.code.toLowerCase().includes(t)).slice(0, 12);
-  }, [q, options]);
-  const shownPkgs = useMemo(() => {
-    const t = q.trim().toLowerCase();
-    if (t.length < 2) return [];
-    return packages.filter((o) => o.name.toLowerCase().includes(t) || o.code.toLowerCase().includes(t) || o.summary.toLowerCase().includes(t)).slice(0, 6);
-  }, [q, packages]);
+    return all
+      .filter((o) => {
+        const hay = `${o.name} ${o.code} ${o.group} ${o.kind === "package" ? o.summary : ""}`.toLowerCase();
+        return words.every((w) => hay.includes(w));
+      })
+      .sort((a, b) => Number(b.name.toLowerCase().startsWith(t)) - Number(a.name.toLowerCase().startsWith(t)));
+  }, [q, all]);
+
+  const pick = (o: Pickable) => {
+    setOpen(false);
+    setQ("");
+    run(() => (o.kind === "package" ? addPackageAction(billId, o.id) : addLineAction(billId, o.id, "1")));
+  };
+
   return (
     <div className="space-y-2">
-      <input className="cara-input max-w-md" placeholder={`Add a service or product — type 2+ letters (${options.length} on sale here)`} value={q} onChange={(e) => setQ(e.target.value)} />
-      {shownPkgs.length > 0 && (
-        <ul className="max-w-2xl divide-y divide-black/5 rounded border border-black/10 text-sm dark:divide-white/10 dark:border-white/10">
-          {shownPkgs.map((o) => (
-            <li key={o.id}>
-              <button
-                type="button"
-                disabled={pending}
-                className="flex w-full justify-between gap-3 px-3 py-2 text-left hover:bg-black/5 dark:hover:bg-white/5"
-                onClick={() => run(() => addPackageAction(billId, o.id), () => setQ(""))}
-              >
-                <span>
-                  <span className="cara-badge cara-badge-info">Package</span> {o.name}
-                  <span className="cara-note block">{o.summary}</span>
-                </span>
-                <span className="cara-note whitespace-nowrap">{inr(o.total)} + GST</span>
-              </button>
-            </li>
-          ))}
-        </ul>
+      <div className="relative max-w-2xl">
+        <input
+          className="cara-input"
+          placeholder={`Add a service, product or package — click to browse, or type to search (${all.length} on sale here)`}
+          value={q}
+          disabled={pending}
+          role="combobox"
+          aria-expanded={open && shown.length > 0}
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-activedescendant={open && shown[active] ? `${listId}-${active}` : undefined}
+          onFocus={() => setOpen(true)}
+          onClick={() => setOpen(true)}
+          // Delay so a click on an option lands before the list closes.
+          onBlur={() => setTimeout(() => setOpen(false), 120)}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setActive(0);
+            setOpen(true);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              setOpen(true);
+              setActive((i) => Math.min(i + 1, shown.length - 1));
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              setActive((i) => Math.max(i - 1, 0));
+            } else if (e.key === "Enter" && open && shown[active]) {
+              e.preventDefault();
+              pick(shown[active]);
+            } else if (e.key === "Escape") {
+              setOpen(false);
+            }
+          }}
+        />
+        {open && shown.length > 0 && (
+          <ul
+            id={listId}
+            role="listbox"
+            className="absolute z-20 mt-1 max-h-80 w-full overflow-y-auto rounded border border-black/15 bg-background py-1 text-sm shadow-lg dark:border-white/20"
+          >
+            {shown.map((o, i) => (
+              <Fragment key={`${o.kind}:${o.id}`}>
+                {/* A heading each time the group changes — browsing reads by category. */}
+                {!q.trim() && (i === 0 || shown[i - 1].group !== o.group) && (
+                  <li role="presentation" className="px-3 pb-1 pt-2 text-xs font-medium uppercase tracking-wide text-black/45 dark:text-white/45">
+                    {o.group}
+                  </li>
+                )}
+                <li
+                  id={`${listId}-${i}`}
+                  role="option"
+                  aria-selected={i === active}
+                  className={`flex cursor-pointer items-baseline justify-between gap-3 px-3 py-1.5 ${i === active ? "bg-black/5 dark:bg-white/10" : ""}`}
+                  onMouseEnter={() => setActive(i)}
+                  // mousedown, not click: it fires before the input's blur.
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    pick(o);
+                  }}
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate">
+                      {o.kind === "package" && <span className="cara-badge cara-badge-info">Package</span>} {o.name}{" "}
+                      <span className="cara-note font-mono">{o.code}</span>
+                    </span>
+                    {o.kind === "package" ? (
+                      <span className="cara-note block truncate">{o.summary}</span>
+                    ) : (
+                      q.trim() && <span className="cara-note block truncate">{o.group}</span>
+                    )}
+                  </span>
+                  <span className="cara-note shrink-0 whitespace-nowrap tabular-nums">{o.note}</span>
+                </li>
+              </Fragment>
+            ))}
+          </ul>
+        )}
+      </div>
+      {q.trim() && shown.length === 0 && (
+        <p className="cara-note">No item on sale at this branch matches. Missing items are added by Admin in the price & tax master.</p>
       )}
-      {shown.length > 0 && (
-        <ul className="max-w-2xl divide-y divide-black/5 rounded border border-black/10 text-sm dark:divide-white/10 dark:border-white/10">
-          {shown.map((o) => (
-            <li key={o.id}>
-              <button
-                type="button"
-                disabled={pending}
-                className="flex w-full justify-between px-3 py-2 text-left hover:bg-black/5 dark:hover:bg-white/5"
-                onClick={() => run(() => addLineAction(billId, o.id, "1"), () => setQ(""))}
-              >
-                <span>
-                  {o.name} <span className="cara-note font-mono">{o.code}</span>
-                </span>
-                <span className="cara-note">
-                  {inr(o.price)} {o.priceMode === "inclusive" ? "incl." : "+"} {o.gstRate}% / {o.unit}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
+      {all.length === 0 && (
+        <p className="cara-note">Nothing is on sale at this branch yet. Items are put on sale by Admin in the price & tax master.</p>
       )}
-      {q.trim().length >= 2 && shown.length === 0 && shownPkgs.length === 0 && <p className="cara-note">No item on sale at this branch matches. Missing items are added by Admin in the price & tax master.</p>}
       <Note msg={msg} />
     </div>
   );

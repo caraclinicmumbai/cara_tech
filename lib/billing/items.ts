@@ -460,6 +460,8 @@ export type ResolvedItem = {
   line: Omit<CalcLineInput, "key" | "quantity" | "finalUnitPrice" | "lineDiscount" | "billDiscountEligible">;
   version: number;
   unit: string;
+  /// The item's category, for grouping in pickers.
+  category: string;
   surgeryCategory: string | null;
   stockTracked: boolean;
   /// Where the price came from — the central master or this branch's override.
@@ -531,6 +533,7 @@ export async function resolveItems(itemIds: string[], opts: { branchId: string |
       },
       version: v.version,
       unit: v.unit,
+      category: v.category,
       surgeryCategory: v.surgeryCategory,
       stockTracked: v.stockTracked,
       priceSource: branch ? "branch" : "central",
@@ -623,7 +626,7 @@ export async function listItems(filter: { q?: string; status?: ItemStatus | null
 
 /// Everything that can be added to a bill at `branchId` right now, at that branch's price,
 /// for the item pickers (the bill page and the POS). Items not sold here are left out.
-export async function itemsOnSale(branchId: string): Promise<{ id: string; code: string; name: string; price: string; priceMode: string; unit: string; gstRate: string }[]> {
+export async function itemsOnSale(branchId: string): Promise<{ id: string; code: string; name: string; category: string; price: string; priceMode: string; unit: string; gstRate: string }[]> {
   const now = new Date();
   const inForce = await prisma.billingItemVersion.findMany({
     where: { status: "published", effectiveFrom: { lte: now }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }] },
@@ -633,7 +636,7 @@ export async function itemsOnSale(branchId: string): Promise<{ id: string; code:
   return [...resolved.values()]
     .flatMap((r) =>
       r.ok
-        ? [{ id: r.line.itemId, code: r.line.itemCode, name: r.line.name, price: String(r.line.unitPrice), priceMode: String(r.line.priceMode), unit: r.unit, gstRate: String(r.line.gstRate) }]
+        ? [{ id: r.line.itemId, code: r.line.itemCode, name: r.line.name, category: r.category, price: String(r.line.unitPrice), priceMode: String(r.line.priceMode), unit: r.unit, gstRate: String(r.line.gstRate) }]
         : [],
     )
     .sort((a, b) => a.name.localeCompare(b.name));
