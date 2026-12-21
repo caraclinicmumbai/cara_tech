@@ -3,6 +3,7 @@
 // Server Actions for staff edits to a lead's pipeline stage and tag (§3.1).
 // Server Functions are reachable via direct POST, so EVERY action re-checks the
 // session (see Next.js data-security guide) before touching the database.
+import { mergeWouldDelete } from "@/lib/leadMergeGuard";
 import { requireCapability, requireUser, userCanAccessLead } from "@/lib/authz";
 import { ensurePermissions } from "@/lib/permissions";
 import { getBoolSetting } from "@/lib/settings";
@@ -345,6 +346,13 @@ export async function mergeDuplicateLead(
   // money stays on its own record until a reviewed merge exists.
   if (await leadHasMoney(dup.id)) {
     return { ok: false, error: "This lead has payments recorded against it — it can't be merged automatically. Accounts reviews it on the patient's money page first." };
+  }
+  const kept = await mergeWouldDelete(dup.id);
+  if (kept.length) {
+    return {
+      ok: false,
+      error: `This duplicate has ${kept.join(", ")} that merging would delete, so it can't be merged here. Keep both records, or ask for them to be moved first.`,
+    };
   }
 
   // Ownership after a merge belongs to the counsellor who was already working the

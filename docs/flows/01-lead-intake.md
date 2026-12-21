@@ -36,9 +36,11 @@ A new lead arrives from one of these channels:
      and repeats it in the confirm, because merging takes the lead off the duplicate
      owner's list. Only when the original has no counsellor at all does the duplicate's
      owner carry over (`meta.ownerFilledFromDuplicate` records that in the audit).
-     **Caution:** the merge moves only calls and messages. Deleting the duplicate
-     cascades its quotes, appointments, post-sales journeys, consent records, credits
-     and comments, so merge only a duplicate that has none of those.
+     The merge moves only calls and messages, and deleting the duplicate cascades its
+     other rows, so a duplicate holding quotes, appointments, post-sales journeys,
+     consent records, credits, intake forms or treatment plans is **refused** with the
+     counts (`lib/leadMergeGuard.ts`, 2026-12-21). Its comments, flags and follow-up
+     steps still go with it.
    - **Patient ID (`Lead.uhid`, 2026-12-21):** every lead carries a permanent ID such as
      `CARA-2026-004812`: the year the record was created (IST) and a serial that never
      resets and is never reused. The database assigns it on insert
