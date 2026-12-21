@@ -399,6 +399,9 @@ export async function mergeDuplicateLead(
     meta: {
       mergedFromId: dup.id,
       mergedFromPhone: dup.phone,
+      // The merged record's patient ID ends here; the survivor's is kept.
+      mergedFromUhid: dup.uhid,
+      keptUhid: original.uhid,
       // Who the merged record belongs to afterwards, and whether that was inherited
       // from the duplicate because the original had no owner.
       ownerRepId: keepRepId,

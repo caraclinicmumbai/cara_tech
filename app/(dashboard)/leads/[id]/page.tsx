@@ -329,6 +329,9 @@ export default async function LeadDetailPage({
             interest={lead.interest}
             canEdit={canEditLead}
           />
+          <span className="font-mono text-xs text-black/50 dark:text-white/50" title="Patient ID">
+            {lead.uhid}
+          </span>
           <Pill>{lead.status}</Pill>
           <StageSelect
             leadId={lead.id}
@@ -402,7 +405,7 @@ export default async function LeadDetailPage({
             <div>
               <span className="font-medium">Possible duplicate</span> of an existing lead —{" "}
               <Link href={`/leads/${lead.duplicateOf.id}`} className="font-medium underline">
-                {lead.duplicateOf.name} ({phoneFor(viewer.role, lead.duplicateOf.phone)})
+                {lead.duplicateOf.name} ({lead.duplicateOf.uhid}, {phoneFor(viewer.role, lead.duplicateOf.phone)})
               </Link>
               . No AI call was placed; review/merge before contacting.
               {lead.duplicateOf.assignedRep ? (

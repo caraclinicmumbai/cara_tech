@@ -133,6 +133,8 @@ export default async function PatientMoneyPage({ params }: { params: Promise<{ l
           <div className="cara-eyebrow">Patient money</div>
           <h1 className="cara-title">{money.name}</h1>
           <p className="cara-note">
+            <span className="font-mono">{money.uhid}</span>
+            {" · "}
             {phoneFor(user.role, money.phone)}
             {canSeeLead && (
               <>

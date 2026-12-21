@@ -22,7 +22,7 @@ export async function reviewMoneyMerge(input: { duplicateId: string; reason: str
   if (!input.attested) throw new BillingError("Confirm you have checked these are the same person");
   if (reason.length < 10) throw new BillingError("Say how you confirmed it is the same person (at least 10 characters)");
 
-  const dup = await prisma.lead.findUnique({ where: { id: input.duplicateId }, select: { id: true, name: true, phone: true, duplicateOfId: true } });
+  const dup = await prisma.lead.findUnique({ where: { id: input.duplicateId }, select: { id: true, name: true, phone: true, uhid: true, duplicateOfId: true } });
   if (!dup) throw new BillingError("Lead not found");
   if (!dup.duplicateOfId) throw new BillingError("This lead isn't marked as a duplicate of another");
   const originalId = dup.duplicateOfId;
@@ -61,7 +61,7 @@ export async function reviewMoneyMerge(input: { duplicateId: string; reason: str
     return counts;
   });
 
-  await writeAudit({ actorId: input.actor.id, actorEmail: input.actor.email, action: "billing.merge.review", entityType: "lead", entityId: originalId, oldValue: dup.id, newValue: originalId, reason, meta: moved });
+  await writeAudit({ actorId: input.actor.id, actorEmail: input.actor.email, action: "billing.merge.review", entityType: "lead", entityId: originalId, oldValue: dup.id, newValue: originalId, reason, meta: { ...moved, mergedUhid: dup.uhid } });
   return { originalId, moved };
 }
 
