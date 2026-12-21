@@ -17,7 +17,8 @@
 // Usage: npm run seed:billing-items            (dry run — prints what it would do)
 //        APPLY=1 npm run seed:billing-items    (writes)
 import { prisma } from "../lib/prisma";
-import { createItem, normaliseCode } from "../lib/billing/items";
+import { createItem } from "../lib/billing/items";
+import { suggestItemCode } from "../lib/billing/catalogueReadiness";
 
 const APPLY = process.env.APPLY === "1";
 
@@ -39,11 +40,7 @@ const APPLY = process.env.APPLY === "1";
       skipped++;
       continue;
     }
-    const prefix = normaliseCode((s.code || "SVC").replace(/[^A-Za-z0-9]/g, "")).slice(0, 24) || "SVC";
-    let n = 1;
-    let code = `${prefix}-${String(n).padStart(2, "0")}`;
-    while (taken.has(code)) code = `${prefix}-${String(++n).padStart(2, "0")}`;
-    taken.add(code);
+    const code = suggestItemCode(s.code, taken);
     const rate = s.gstRate > 0 ? String(s.gstRate) : null;
     if (!rate) blankRate++;
     console.log(`${APPLY ? "create" : "would create"} ${code.padEnd(14)} ${s.name}  ₹${s.price}  GST ${rate ?? "(blank)"}`);

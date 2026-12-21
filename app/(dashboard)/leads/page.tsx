@@ -11,7 +11,7 @@ import { parseLeadListParams, leadListWhere, LEADS_PAGE_SIZE } from "@/lib/leadL
 import { formatIst, formatIstDate, istDateKey } from "@/lib/datetime";
 import { currentUser, leadWhereForUser } from "@/lib/authz";
 import { phoneFor } from "@/lib/phoneMask";
-import { can } from "@/lib/rbac";
+import { can, leadScope } from "@/lib/rbac";
 import { visualStatus } from "@/lib/followups";
 import { WON_QUOTE_STATUSES, isQuoteOpen, type QuoteStatus } from "@/lib/quoteStages";
 
@@ -216,6 +216,14 @@ export default async function LeadsPage({
         <div className="flex items-center justify-between gap-3">
           <h2 className="cara-eyebrow">Leads ({total.toLocaleString("en-IN")})</h2>
           <div className="flex items-center gap-2">
+            {can(role, "leads.merge") && leadScope(role) === "all" && (
+              <Link
+                href="/leads/shared-numbers"
+                className="rounded border border-black/15 px-3 py-1.5 text-sm font-medium hover:bg-black/5 dark:border-white/20 dark:hover:bg-white/10"
+              >
+                Shared numbers
+              </Link>
+            )}
             {can(role, "appointments.configure") && (
               <Link
                 href="/leads/flags"

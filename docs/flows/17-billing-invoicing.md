@@ -680,3 +680,26 @@ Invoices → Bills in progress and "Make the bill".
 Checks: four `check:billing` cases (now 102) — split cash+card issues once and a retry
 changes nothing; refusals record no money; prepaid + UPI waits, then issues after
 verification; unbilled money is listed.
+
+## Quote list vs price list (built, `dev`, 2026-12-21)
+
+Quotes still price from the quote catalogue (`CatalogItem`, 182 services and 189
+packages); bills only from items on sale in the price list. `/billing/items/readiness`
+(button **Quote list vs price list** on the items page, `billing.master`) shows every
+active catalogue row against its linked billing item: on sale, in the price list but not
+on sale (with what's missing), or not in the price list. Packages are listed with "Set up
+in Packages" — they are built in the package master, not uploaded as items.
+
+**Download the upload file** (`/api/billing/items/prefilled`, audited) gives every
+catalogue service not yet linked, in the item upload format: suggested code
+(`<catalogue code>-NN`, the same rule as `seed:billing-items`, now
+`suggestItemCode()` in `lib/billing/catalogueReadiness.ts`), name, category, unit
+`session`, quoted price, the GST rate unless it was 0 ("NA"), and its `quote_item_id`.
+HSN/SAC and price mode are blank, so an unfilled row is rejected on upload.
+
+The upload takes the new optional column **`quote_item_id`**. A new item is created
+linked to that catalogue service; an existing unlinked item is linked (with the same
+terms, nothing is published). Rejected: an unknown or non-service id, the same id twice
+in one file, or an id already linked to another item. Files without the column work as
+before. Links are audited (`billing.item.link`).
+

@@ -105,6 +105,7 @@ export async function searchPatients(q: string): Promise<PatientHit[]> {
       deletedAt: null,
       OR: [
         { name: { contains: term, mode: "insensitive" } },
+        { uhid: { contains: term, mode: "insensitive" } },
         ...(digits.length >= 4 ? [{ phone: { contains: digits.slice(-10) } }] : []),
       ],
     },

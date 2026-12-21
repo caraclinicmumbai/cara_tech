@@ -36,6 +36,37 @@ A new lead arrives from one of these channels:
      and repeats it in the confirm, because merging takes the lead off the duplicate
      owner's list. Only when the original has no counsellor at all does the duplicate's
      owner carry over (`meta.ownerFilledFromDuplicate` records that in the audit).
+     The merge moves only calls and messages, and deleting the duplicate cascades its
+     other rows, so a duplicate holding quotes, appointments, post-sales journeys,
+     consent records, credits, intake forms or treatment plans is **refused** with the
+     counts (`lib/leadMergeGuard.ts`, 2026-12-21). Its comments, flags and follow-up
+     steps still go with it.
+   - **Patient ID (`Lead.uhid`, 2026-12-21):** every lead carries a permanent ID such as
+     `CARA-2026-004812`: the year the record was created (IST) and a serial that never
+     resets and is never reused. The database assigns it on insert
+     (`next_patient_uhid()`, sequence `patient_uhid_seq`), so every way a lead is
+     created gets one with no code of its own; existing leads were numbered in creation
+     order. It shows beside the name on the lead page, in the "Possible duplicate"
+     notice, and on the patient's money page; the leads list and the desk's patient
+     search find a patient by the whole ID or its last digits. A merge keeps the
+     surviving record's ID and writes the merged one's to the audit
+     (`mergedFromUhid` / `mergedUhid`). The leads CSV export is unchanged (its column
+     order matches the previous CRM's sheet). Business-approved as the alternative to
+     a separate Patient table (master data blueprint response, 2026-12).
+     How each way in treats a known number: WhatsApp, inbound calls, the appointments
+     desk and online booking reuse the existing lead; ad and web-form intake creates a
+     linked duplicate for a person to review (above).
+   - **Shared phone numbers (`/leads/shared-numbers`, 2026-12-21):** every number on
+     more than one live lead (compared by its last 10 digits), with each lead's stage,
+     owner, quotes, appointments and whether it holds money. A reviewer records
+     **Same person** or **Different people** (family members often share a phone),
+     with an optional note; **Undo** takes it back. Recording a verdict changes no
+     lead and merges nothing (`PhoneGroupReview`, keyed by the 10 digits, with the
+     group's lead ids at review time). A lead joining or leaving the group shows it
+     again as **Changed since review**. Open to `leads.merge` holders who see every
+     lead (an own-leads role would see only part of a group); the screen names a
+     group by a lead id, never by the number, and audits each verdict
+     (`lead.sharedPhone.review`).
    - **Held-for-review (anti-spam):** more than 5 web-form submissions from one IP in
      10 minutes flags the lead `heldForReview` (status `manual_followup`, no AI call).
      A separate hard ceiling (50/10 min) returns HTTP 429 outright.

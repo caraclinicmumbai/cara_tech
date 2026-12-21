@@ -70,6 +70,9 @@ export default async function BillingItemsPage({
           </p>
         </div>
         <div className="flex gap-2">
+          <Link href="/billing/items/readiness" className="cara-btn">
+            Quote list vs price list
+          </Link>
           <Link href="/billing/items/upload" className="cara-btn">
             Upload CSV
           </Link>

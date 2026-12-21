@@ -511,6 +511,8 @@ export type PatientMoney = {
   leadId: string;
   name: string;
   phone: string;
+  /// The permanent patient ID (Lead.uhid).
+  uhid: string;
   records: PrepaidRecordView[];
   /// Confirmed bill payments not yet applied to an invoice.
   directUnapplied: { portionId: string; line: PaymentLine; available: string }[];
@@ -548,7 +550,7 @@ function line(s: SourceRow): PaymentLine {
 
 /// Everything about one patient's money, read from the ledger (G08, ENO15).
 export async function patientMoney(leadId: string): Promise<PatientMoney | null> {
-  const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { id: true, name: true, phone: true } });
+  const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { id: true, name: true, phone: true, uhid: true } });
   if (!lead) return null;
   const [sources, records, dos] = await Promise.all([
     prisma.paymentSource.findMany({
@@ -591,6 +593,7 @@ export async function patientMoney(leadId: string): Promise<PatientMoney | null>
     leadId: lead.id,
     name: lead.name,
     phone: lead.phone,
+    uhid: lead.uhid,
     records: recordViews,
     // A direct portion isn't prepaid money — it never enters the prepaid ledger. It waits
     // whole until an invoice applies it (Phase 3 tracks that application on the invoice).

@@ -9,6 +9,7 @@
 // A row is one item's complete terms. Applying it publishes a new version from the row's
 // effective date, so an upload is exactly as auditable as an edit on screen.
 import { prisma } from "@/lib/prisma";
+import { writeAudit } from "@/lib/audit";
 import {
   createItem,
   openDraft,
@@ -40,15 +41,20 @@ export const UPLOAD_COLUMNS = [
   "completion_source",
   "effective_from",
   "reason",
+  // Optional: the quote catalogue row this item is (lib/billing/catalogueReadiness.ts
+  // pre-fills it), so the quote and the bill know they mean the same treatment.
+  "quote_item_id",
 ] as const;
+
+const OPTIONAL_COLUMNS = ["zero_rate_reference", "surgery_category", "branches", "stock_tracked", "completion_source", "effective_from", "reason", "quote_item_id"];
 
 /// The downloadable template: the header plus two illustrative rows. The example rates
 /// are fixtures, not advice — CARA's approved master decides the real ones.
 export function uploadTemplate(): string {
   return [
     UPLOAD_COLUMNS.join(","),
-    "HT-FULL,service,Full day surgery,Hair transplant,surgery,999722,5,,exclusive,150000,full_day,,no,doctor,,Launch master",
-    "PRD-SHAMPOO-200,product,Anti-hairfall shampoo 200ml,Hair care,unit,33051090,18,,exclusive,1000,,,yes,,,Launch master",
+    "HT-FULL,service,Full day surgery,Hair transplant,surgery,999722,5,,exclusive,150000,full_day,,no,doctor,,Launch master,",
+    "PRD-SHAMPOO-200,product,Anti-hairfall shampoo 200ml,Hair care,unit,33051090,18,,exclusive,1000,,,yes,,,Launch master,",
   ].join("\n");
 }
 
@@ -125,7 +131,15 @@ function yesNo(v: string): boolean | undefined {
   return undefined;
 }
 
-type Planned = UploadRow & { kind: string; fields: VersionFields; effectiveFrom: Date | null; itemId: string | null };
+type Planned = UploadRow & {
+  kind: string;
+  fields: VersionFields;
+  effectiveFrom: Date | null;
+  itemId: string | null;
+  catalogItemId: string | null;
+  /// Set the existing item's catalogue link on apply (it had none).
+  linkExisting: boolean;
+};
 
 function sameTerms(a: VersionFields, b: VersionFields): boolean {
   const norm = (f: VersionFields) =>
@@ -150,7 +164,7 @@ async function plan(csv: string): Promise<{ rows: Planned[]; fileError: string |
   const table = parseCsv(csv.replace(/^﻿/, "")).filter((r) => r.some((c) => c.trim() !== ""));
   if (table.length === 0) return { rows: [], fileError: "The file is empty" };
   const header = table[0].map((h) => h.trim().toLowerCase());
-  const missingCols = UPLOAD_COLUMNS.filter((c) => !header.includes(c) && !["zero_rate_reference", "surgery_category", "branches", "stock_tracked", "completion_source", "effective_from", "reason"].includes(c));
+  const missingCols = UPLOAD_COLUMNS.filter((c) => !header.includes(c) && !OPTIONAL_COLUMNS.includes(c));
   if (missingCols.length) return { rows: [], fileError: `Missing column(s): ${missingCols.join(", ")} — download the template` };
 
   const branches = await prisma.branch.findMany({ select: { id: true, code: true } });
@@ -199,8 +213,30 @@ async function plan(csv: string): Promise<{ rows: Planned[]; fileError: string |
       fields,
       effectiveFrom: effectiveFrom ?? null,
       itemId: null,
+      catalogItemId: raw.quote_item_id || null,
+      linkExisting: false,
     };
   });
+
+  // The quote catalogue link: a real, active catalogue service, named once in the file.
+  const quoteIds = [...new Set(parsed.map((r) => r.catalogItemId).filter((v): v is string => !!v))];
+  const catalogue = new Map(
+    (await prisma.catalogItem.findMany({ where: { id: { in: quoteIds } }, select: { id: true, type: true, active: true } })).map((c) => [c.id, c]),
+  );
+  const linkedTo = new Map(
+    (await prisma.billingItem.findMany({ where: { catalogItemId: { in: quoteIds } }, select: { code: true, catalogItemId: true } })).map((i) => [i.catalogItemId!, i.code]),
+  );
+  const quoteSeen = new Map<string, number>();
+  for (const r of parsed) if (r.catalogItemId) quoteSeen.set(r.catalogItemId, (quoteSeen.get(r.catalogItemId) ?? 0) + 1);
+  for (const r of parsed) {
+    if (!r.catalogItemId) continue;
+    const c = catalogue.get(r.catalogItemId);
+    if (!c) r.errors.push("quote_item_id is not an item in the quote list");
+    else if (c.type !== "service" || !c.active) r.errors.push("quote_item_id must be an active service in the quote list");
+    if ((quoteSeen.get(r.catalogItemId) ?? 0) > 1) r.errors.push("quote_item_id appears more than once in this file");
+    const owner = linkedTo.get(r.catalogItemId);
+    if (owner && owner !== r.code) r.errors.push(`That quote item is already linked to ${owner}`);
+  }
 
   // Duplicate codes inside the file: neither row is safe to guess between.
   const seen = new Map<string, number[]>();
@@ -219,6 +255,10 @@ async function plan(csv: string): Promise<{ rows: Planned[]; fileError: string |
     if (item) {
       r.itemId = item.id;
       if (item.kind !== r.kind) r.errors.push(`${r.code} is already a ${item.kind}; the type can't change`);
+      if (r.catalogItemId && item.catalogItemId && item.catalogItemId !== r.catalogItemId) {
+        r.errors.push(`${r.code} is already linked to a different quote item`);
+      }
+      r.linkExisting = !!r.catalogItemId && !item.catalogItemId;
       const draft = item.versions.find((v) => v.status === "draft");
       const inForce = item.versions.find((v) => v.status === "published" && v.effectiveFrom <= now && (!v.effectiveTo || v.effectiveTo > now));
       const scheduled = item.versions.some((v) => v.status === "published" && v.effectiveFrom > now);
@@ -226,7 +266,9 @@ async function plan(csv: string): Promise<{ rows: Planned[]; fileError: string |
       // A draft opened on screen and never published would be overwritten — make a
       // person decide instead (one bulk upload may only add versions the clinic chose).
       if (draft && inForce) r.errors.push(`${r.code} has an unpublished draft — publish or discard it first`);
-      if (r.errors.length === 0) r.action = inForce && sameTerms(versionToFields(inForce), r.fields) ? "unchanged" : "update";
+      if (r.errors.length === 0) {
+        r.action = inForce && sameTerms(versionToFields(inForce), r.fields) ? "unchanged" : "update";
+      }
     }
     if (r.errors.length) r.action = "error";
   }
@@ -242,6 +284,23 @@ export async function previewUpload(csv: string): Promise<{ rows: UploadRow[]; f
   return { rows: rows.map(publicRow), fileError };
 }
 
+async function linkToQuoteItem(r: Planned, actor: Actor): Promise<void> {
+  // Only an unlinked item is linked, and `catalogItemId` is unique: a link made by someone
+  // else since the preview fails here rather than moving the quote item between two items.
+  const { count } = await prisma.billingItem.updateMany({ where: { id: r.itemId!, catalogItemId: null }, data: { catalogItemId: r.catalogItemId } });
+  if (count === 0) throw new ItemMasterError(`${r.code} was linked to a quote item since the preview — upload again`);
+  await writeAudit({
+    actorId: actor.id,
+    actorEmail: actor.email,
+    action: "billing.item.link",
+    entityType: "billing_item",
+    entityId: r.itemId!,
+    field: "catalogItemId",
+    newValue: r.catalogItemId,
+    meta: { code: r.code, via: "upload" },
+  });
+}
+
 /// Publish every clean row. Rows are applied one by one, so a failure on one (say, an
 /// admin published the same item a moment ago) is reported on that row and the rest go
 /// through — the upload is resumable by re-uploading the error file.
@@ -251,13 +310,24 @@ export async function applyUpload(csv: string, batchReason: string, actor: Actor
   if (fileError) return { rows: [], fileError, published: 0 };
   let published = 0;
   for (const r of rows) {
+    // Same terms, newly linked to its quote item: link it, publish nothing.
+    if (r.action === "unchanged" && r.linkExisting) {
+      try {
+        await linkToQuoteItem(r, actor);
+      } catch (err) {
+        r.action = "error";
+        r.errors.push(err instanceof Error ? err.message : String(err));
+      }
+      continue;
+    }
     if (r.action !== "create" && r.action !== "update") continue;
     const reason = r.raw.reason?.trim() || batchReason.trim();
     try {
       let versionId: string;
       if (r.action === "create") {
-        versionId = (await createItem({ code: r.code, kind: r.kind, fields: r.fields, actor })).versionId;
+        versionId = (await createItem({ code: r.code, kind: r.kind, fields: r.fields, catalogItemId: r.catalogItemId, actor })).versionId;
       } else {
+        if (r.linkExisting) await linkToQuoteItem(r, actor);
         versionId = await openDraft(r.itemId!, actor);
         await updateDraft(versionId, r.fields, actor);
       }

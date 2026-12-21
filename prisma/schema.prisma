@@ -14,6 +14,11 @@ datasource db {
 model Lead {
   id            String  @id @default(cuid())
   name          String
+  /// The permanent patient ID, e.g. CARA-2026-004812 — the registration year (IST) and a
+  /// serial that never resets and is never reused. Assigned by the database on insert
+  /// (next_patient_uhid(), migration patient_uhid), so every way a lead is created gets
+  /// one. Never changes; a merge keeps the surviving record's ID.
+  uhid          String  @unique @default(dbgenerated("next_patient_uhid()"))
   phone         String // E.164 format for ElevenLabs to dial, e.g. +919876543210
   /// A second number for the same person, kept as staff typed it. Never dialled by the
   /// system; it's for staff to see and for the leads export.
@@ -1474,6 +1479,14 @@ model Resource {
   /// The id this person or machine has in ANOTHER system — the HR employee code (3.8) or
   /// the asset tag (3.9) — so their feeds can name a resource without knowing our ids.
   externalRef    String?   @unique
+  /// Doctors: medical council registration number (NMC / state council), as printed on
+  /// prescriptions and sign-offs.
+  registrationNo   String?
+  /// Equipment: the maker's serial number, the servicing contract (AMC vendor / contract
+  /// reference) and when calibration is next due.
+  serialNumber     String?
+  serviceContract  String?
+  calibrationDueAt DateTime? @db.Date
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -3419,6 +3432,23 @@ model LeadMergeAlias {
   createdAt       DateTime @default(now())
 
   @@index([survivingLeadId])
+}
+
+/// A person's verdict on a phone number shared by several leads (/leads/shared-numbers):
+/// the same patient entered twice, or different people (family members often share a
+/// phone). Recording it changes no lead — merging is a separate, deliberate step. Keyed
+/// by the number's last 10 digits; `leadIds` is the group as it was when reviewed, so a
+/// lead that joins later sends the group back for review.
+model PhoneGroupReview {
+  phoneKey     String   @id
+  /// same_person | different_people
+  verdict      String
+  leadIds      String[]
+  note         String?
+  reviewedById String?
+  reviewedAt   DateTime @default(now())
+
+  @@index([verdict])
 }
 
 /// Sending an issued invoice to the patient (§3.4 INV12, ENO20). One row per attempt; a

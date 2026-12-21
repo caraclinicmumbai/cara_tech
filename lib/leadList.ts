@@ -90,7 +90,12 @@ export function leadListWhere(f: LeadListFilters, scope: Prisma.LeadWhereInput):
   if (q) {
     const digits = q.replace(/\D/g, "");
     and.push({
-      OR: [{ name: contains(q) }, ...(digits.length >= 3 ? [{ phone: { contains: digits } }] : [])],
+      OR: [
+        { name: contains(q) },
+        // The patient ID (CARA-2026-004812): the whole thing, or its last digits.
+        { uhid: contains(q) },
+        ...(digits.length >= 3 ? [{ phone: { contains: digits } }] : []),
+      ],
     });
   }
 
