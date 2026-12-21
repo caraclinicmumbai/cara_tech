@@ -7,6 +7,31 @@ Format: newest first.
 
 ---
 
+## 2026-12-21 — Patient ID, shared numbers review, quote list vs price list
+
+Merge `17781be` (commits `4b4e8a4`, `33f4b3c`, `6f0ef59`). Three migrations, applied on
+deploy: `20261220120000_phone_group_review` (new `PhoneGroupReview` table),
+`20261220130000_resource_registration_equipment` (four nullable `Resource` columns) and
+`20261221120000_patient_uhid` (sequence, `next_patient_uhid()`, `Lead.uhid` filled for
+every existing lead in creation order). Flow docs updated:
+**[01-lead-intake.md](flows/01-lead-intake.md)**,
+**[15-appointments-scheduling.md](flows/15-appointments-scheduling.md)**,
+**[17-billing-invoicing.md](flows/17-billing-invoicing.md)**.
+
+- **Patient ID.** Every lead has a permanent `CARA-YYYY-NNNNNN`, assigned by the database
+  on insert; shown on the lead page, the duplicate notice and the money page, and
+  searchable from the leads list and the desk's patient search.
+- **Shared phone numbers** (`/leads/shared-numbers`): numbers on more than one lead, for a
+  reviewer to mark "same person" or "different people". Records a verdict only.
+- **Quote list vs price list** (`/billing/items/readiness`): which quoted services are on
+  sale, and a pre-filled upload file for the missing ones. The item upload takes an
+  optional `quote_item_id` column that links the item to its quote item.
+- **Resource details:** a doctor's medical registration number; an equipment's serial
+  number, servicing contract and calibration due date.
+- **Fix:** merging a duplicate lead no longer deletes its quotes, appointments, post-sales
+  journeys, consent records, credits, intake forms or treatment plans — such a merge is
+  refused.
+
 ## 2026-12-14 — Telecallers call only through Cara; WhatsApp calling
 
 Merge `15f90c4` (commits `9ffef23`, `788beb2`, `33be2a3`, docs `468f392`). Two migrations,
