@@ -279,17 +279,24 @@ export type ResourceInput = {
   /// §3 — the id this person / machine has in HR (employee code) or the asset register
   /// (asset tag), so their leave and downtime feeds can name it.
   externalRef?: string | null;
+  /// Doctors: medical council registration number.
+  registrationNo?: string | null;
+  /// Equipment: serial number, servicing contract, next calibration ("YYYY-MM-DD").
+  serialNumber?: string | null;
+  serviceContract?: string | null;
+  calibrationDueAt?: string | null;
 };
 
 function normaliseResource(
   input: ResourceInput,
 ): {
   ok: true;
-  data: Omit<ResourceInput, "kind" | "allowOverride" | "availableFrom" | "availableUntil"> & {
+  data: Omit<ResourceInput, "kind" | "allowOverride" | "availableFrom" | "availableUntil" | "calibrationDueAt"> & {
     kind: string;
     allowOverride: boolean;
     availableFrom: Date | null;
     availableUntil: Date | null;
+    calibrationDueAt: Date | null;
   };
 } | Result {
   if (!isResourceKind(input.kind)) return { ok: false, error: "Pick what kind of resource this is" };
@@ -305,6 +312,9 @@ function normaliseResource(
   const isDate = (v: string | null) => !v || /^\d{4}-\d{2}-\d{2}$/.test(v);
   if (!isDate(from) || !isDate(until)) return { ok: false, error: "Contract dates must be dates" };
   if (from && until && until < from) return { ok: false, error: "The contract ends before it starts" };
+  const calibration = clean(input.calibrationDueAt);
+  if (!isDate(calibration)) return { ok: false, error: "The calibration date must be a date" };
+  const equipment = input.kind === "equipment";
   // §2.1.c: overrides are for consultation rooms. An OT can never be overridden, so
   // the flag is refused there rather than trusted.
   if (input.allowOverride && input.kind === "room" && subtype === "ot") {
@@ -323,6 +333,10 @@ function normaliseResource(
       userId: input.kind === "doctor" || input.kind === "staff" ? clean(input.userId) : null,
       notes: clean(input.notes),
       externalRef: clean(input.externalRef)?.slice(0, 100) ?? null,
+      registrationNo: input.kind === "doctor" ? (clean(input.registrationNo)?.slice(0, 60) ?? null) : null,
+      serialNumber: equipment ? (clean(input.serialNumber)?.slice(0, 100) ?? null) : null,
+      serviceContract: equipment ? (clean(input.serviceContract)?.slice(0, 200) ?? null) : null,
+      calibrationDueAt: equipment && calibration ? dateColumn(calibration) : null,
     },
   };
 }

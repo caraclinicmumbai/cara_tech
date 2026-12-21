@@ -37,6 +37,10 @@ type ResourceView = {
   availableFrom: string;
   availableUntil: string;
   externalRef: string;
+  registrationNo: string;
+  serialNumber: string;
+  serviceContract: string;
+  calibrationDueAt: string;
   roster: RosterRowInput[];
   exceptions: { id: string; date: string; branchId: string; start: string; end: string; note: string | null }[];
   timeOff: { id: string; start: string; end: string; reason: string | null; source: string }[];
@@ -106,6 +110,45 @@ function ResourceFields({
           onChange={(e) => set({ externalRef: e.target.value })}
           aria-label="External reference"
         />
+      )}
+      {data.kind === "doctor" && (
+        <input
+          className="cara-input w-44!"
+          placeholder="Medical reg. no."
+          title="Medical council registration number (NMC / state council)"
+          value={data.registrationNo ?? ""}
+          onChange={(e) => set({ registrationNo: e.target.value })}
+          aria-label="Medical registration number"
+        />
+      )}
+      {data.kind === "equipment" && (
+        <>
+          <input
+            className="cara-input w-40!"
+            placeholder="Serial number"
+            value={data.serialNumber ?? ""}
+            onChange={(e) => set({ serialNumber: e.target.value })}
+            aria-label="Serial number"
+          />
+          <input
+            className="cara-input w-56!"
+            placeholder="Servicing contract (AMC)"
+            title="Who services it and the contract reference"
+            value={data.serviceContract ?? ""}
+            onChange={(e) => set({ serviceContract: e.target.value })}
+            aria-label="Servicing contract"
+          />
+          <span className="flex items-center gap-1 text-[12px] text-cara-muted">
+            calibration due
+            <input
+              type="date"
+              className="cara-input w-auto!"
+              value={data.calibrationDueAt ?? ""}
+              onChange={(e) => set({ calibrationDueAt: e.target.value })}
+              aria-label="Calibration due"
+            />
+          </span>
+        </>
       )}
       {isPerson(data.kind) && (
         <select className="cara-select w-auto!" value={data.userId ?? ""} onChange={(e) => set({ userId: e.target.value })}>
@@ -183,6 +226,10 @@ function ResourceCard({ r, branches, users }: { r: ResourceView; branches: Opt[]
     availableFrom: r.availableFrom,
     availableUntil: r.availableUntil,
     externalRef: r.externalRef,
+    registrationNo: r.registrationNo,
+    serialNumber: r.serialNumber,
+    serviceContract: r.serviceContract,
+    calibrationDueAt: r.calibrationDueAt,
   });
   const { run, pending, msg } = useRun();
   const branchName = branches.find((b) => b.id === r.branchId)?.name;
@@ -198,6 +245,9 @@ function ResourceCard({ r, branches, users }: { r: ResourceView; branches: Opt[]
           {(r.availableFrom || r.availableUntil) && (
             <span className="tag tag-klein">visiting {r.availableFrom || "…"} – {r.availableUntil || "…"}</span>
           )}
+          {r.registrationNo && <span className="text-[12px] text-cara-muted">reg. {r.registrationNo}</span>}
+          {r.serialNumber && <span className="text-[12px] text-cara-muted">S/N {r.serialNumber}</span>}
+          {r.calibrationDueAt && <span className="tag tag-neutral">calibration due {r.calibrationDueAt}</span>}
           <span className="text-[12px] text-cara-faint">· {branchName ?? "across branches"}</span>
           {r.userLabel && <span className="text-[12px] text-cara-faint">· login: {r.userLabel}</span>}
           {!r.active && <span className="tag tag-neutral">inactive</span>}

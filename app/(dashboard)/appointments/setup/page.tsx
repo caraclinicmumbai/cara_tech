@@ -224,6 +224,10 @@ async function ResourcesTab({ branches }: { branches: BranchOpt[] }) {
         availableFrom: r.availableFrom ? keyOfDateColumn(r.availableFrom) : "",
         availableUntil: r.availableUntil ? keyOfDateColumn(r.availableUntil) : "",
         externalRef: r.externalRef ?? "",
+        registrationNo: r.registrationNo ?? "",
+        serialNumber: r.serialNumber ?? "",
+        serviceContract: r.serviceContract ?? "",
+        calibrationDueAt: r.calibrationDueAt ? keyOfDateColumn(r.calibrationDueAt) : "",
       }))}
     />
   );

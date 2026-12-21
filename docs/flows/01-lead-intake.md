@@ -36,6 +36,20 @@ A new lead arrives from one of these channels:
      and repeats it in the confirm, because merging takes the lead off the duplicate
      owner's list. Only when the original has no counsellor at all does the duplicate's
      owner carry over (`meta.ownerFilledFromDuplicate` records that in the audit).
+     **Caution:** the merge moves only calls and messages. Deleting the duplicate
+     cascades its quotes, appointments, post-sales journeys, consent records, credits
+     and comments, so merge only a duplicate that has none of those.
+   - **Shared phone numbers (`/leads/shared-numbers`, 2026-12-21):** every number on
+     more than one live lead (compared by its last 10 digits), with each lead's stage,
+     owner, quotes, appointments and whether it holds money. A reviewer records
+     **Same person** or **Different people** (family members often share a phone),
+     with an optional note; **Undo** takes it back. Recording a verdict changes no
+     lead and merges nothing (`PhoneGroupReview`, keyed by the 10 digits, with the
+     group's lead ids at review time). A lead joining or leaving the group shows it
+     again as **Changed since review**. Open to `leads.merge` holders who see every
+     lead (an own-leads role would see only part of a group); the screen names a
+     group by a lead id, never by the number, and audits each verdict
+     (`lead.sharedPhone.review`).
    - **Held-for-review (anti-spam):** more than 5 web-form submissions from one IP in
      10 minutes flags the lead `heldForReview` (status `manual_followup`, no AI call).
      A separate hard ceiling (50/10 min) returns HTTP 429 outright.
