@@ -156,7 +156,8 @@ export function WhatsAppChat({
       slashLoading.current = true;
       listWhatsAppTemplates()
         .then((all) => setSlashTemplates(all.filter((t) => !t.requiresMedia)))
-        .catch(() => setSlashTemplates([]))
+        // Left unloaded, so the next slash tries again rather than showing none for good.
+        .catch(() => setSlashTemplates(null))
         .finally(() => {
           slashLoading.current = false;
         });
@@ -546,18 +547,24 @@ function TemplatePicker({
   const current = templates?.find((t) => keyOf(t) === selected);
   const shown = templates ? searchTemplates(templates, query) : [];
 
-  async function openPicker() {
-    setOpen(true);
-    if (templates) return;
+  async function loadTemplates() {
     setLoading(true);
+    setError(null);
     try {
       setTemplates(await listWhatsAppTemplates());
     } catch {
-      setTemplates([]);
-      setError("Couldn't load templates");
+      // Not "no templates": WhatsApp couldn't be reached. Stay unloaded so a retry works.
+      setTemplates(null);
+      setError("Couldn't reach WhatsApp to load the templates. Try again in a moment.");
     } finally {
       setLoading(false);
     }
+  }
+
+  async function openPicker() {
+    setOpen(true);
+    if (templates && templates.length > 0) return;
+    await loadTemplates();
   }
 
   function pick(t: WhatsAppTemplate | undefined) {
@@ -777,6 +784,15 @@ function TemplatePicker({
             </button>
           </div>
         </>
+      ) : templates === null ? (
+        <p className="text-sm">
+          <button onClick={loadTemplates} className="underline">
+            Try again
+          </button>
+          <button onClick={() => setOpen(false)} className="ml-3 underline">
+            Close
+          </button>
+        </p>
       ) : (
         <p className="text-sm text-black/50 dark:text-white/50">
           No approved templates found — set WHATSAPP_WABA_ID and get a template approved in Meta.

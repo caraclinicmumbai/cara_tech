@@ -12,6 +12,7 @@
 // URL for that. What it DOES cover well: a dependency failing while the worker is
 // alive — the common, actionable case.
 import axios from "axios";
+import { GRAPH_NET } from "@/lib/providers/graphHttp";
 import { prisma } from "@/lib/prisma";
 import { redis } from "@/lib/redis";
 import { sendSlack, isSlackConfigured } from "@/lib/slack";
@@ -78,6 +79,7 @@ async function checkWhatsApp(): Promise<SubsystemStatus | null> {
       headers: { Authorization: `Bearer ${process.env.WHATSAPP_TOKEN}` },
       timeout: 10_000,
       validateStatus: () => true,
+      ...GRAPH_NET,
     });
     if (res.status === 200) return ok("WhatsApp API");
     const detail = res.status === 401 || res.status === 400 ? `auth/token (HTTP ${res.status})` : `HTTP ${res.status}`;

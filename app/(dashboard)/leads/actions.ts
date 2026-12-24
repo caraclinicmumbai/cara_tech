@@ -206,9 +206,11 @@ export async function callLeadAndRecord(
 
 /// List APPROVED templates for the re-engagement picker (used when the 24h
 /// window is closed). Session-checked since it hits the WABA via our token.
+/// The picker's list. Throws when Meta can't be reached and no earlier list exists, so the
+/// picker offers a retry instead of saying there are no templates.
 export async function listWhatsAppTemplates(): Promise<WhatsAppTemplate[]> {
   await requireCapability("leads.whatsapp");
-  return listUsableTemplates();
+  return listUsableTemplates({ strict: true });
 }
 
 /// Send an approved template to re-open the chat (works outside the 24h window).

@@ -13,6 +13,7 @@
 import axios from "axios";
 import { humanGraphError } from "@/lib/providers/whatsapp";
 import { logger } from "@/lib/logger";
+import { GRAPH_NET, withGraphRetry } from "@/lib/providers/graphHttp";
 
 const GRAPH = "https://graph.facebook.com";
 
@@ -51,6 +52,7 @@ async function graph<T>(method: "get" | "post", path: string, body?: unknown): P
       data: body,
       headers: { Authorization: `Bearer ${c.token}`, "Content-Type": "application/json" },
       timeout: 15_000,
+      ...GRAPH_NET,
     });
     return { ok: true, data: res.data };
   } catch (err) {
@@ -199,7 +201,10 @@ export async function downloadCallRecording(media: { url?: string; id?: string }
   if (!c) return null;
   const auth = { Authorization: `Bearer ${c.token}` };
   const get = async (url: string) => {
-    const res = await axios.get<ArrayBuffer>(url, { headers: auth, responseType: "arraybuffer", timeout: 60_000 });
+    const res = await withGraphRetry(
+      () => axios.get<ArrayBuffer>(url, { headers: auth, responseType: "arraybuffer", timeout: 60_000, ...GRAPH_NET }),
+      { idempotent: true },
+    );
     return { buffer: Buffer.from(res.data), mime: String(res.headers["content-type"] ?? "audio/ogg") };
   };
   if (media.url) {
@@ -211,7 +216,10 @@ export async function downloadCallRecording(media: { url?: string; id?: string }
   }
   if (!media.id) return null;
   try {
-    const meta = await axios.get<{ url?: string }>(`${GRAPH}/${graphVersion()}/${media.id}`, { headers: auth, timeout: 15_000 });
+    const meta = await withGraphRetry(
+      () => axios.get<{ url?: string }>(`${GRAPH}/${graphVersion()}/${media.id}`, { headers: auth, timeout: 15_000, ...GRAPH_NET }),
+      { idempotent: true },
+    );
     return meta.data.url ? await get(meta.data.url) : null;
   } catch (err) {
     logger.error(`WhatsApp recording ${media.id} could not be downloaded: ${String(err)}`);

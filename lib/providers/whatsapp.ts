@@ -12,6 +12,7 @@
 // notification can't break the flow that triggered it.
 import axios from "axios";
 import { logger } from "@/lib/logger";
+import { GRAPH_NET, GRAPH_UNREACHABLE, isNetworkError, withGraphRetry } from "@/lib/providers/graphHttp";
 
 const GRAPH = "https://graph.facebook.com";
 
@@ -41,10 +42,15 @@ async function postMessage(payload: Record<string, unknown>): Promise<WhatsAppSe
   }
 
   try {
-    const res = await axios.post(
-      `${GRAPH}/${graphVersion()}/${phoneId}/messages`,
-      { messaging_product: "whatsapp", recipient_type: "individual", ...payload },
-      { headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, timeout: 15_000 },
+    // A send isn't repeatable: retried only if it never reached Meta (graphHttp.ts).
+    const res = await withGraphRetry(
+      () =>
+        axios.post(
+          `${GRAPH}/${graphVersion()}/${phoneId}/messages`,
+          { messaging_product: "whatsapp", recipient_type: "individual", ...payload },
+          { headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, timeout: 15_000, ...GRAPH_NET },
+        ),
+      { idempotent: false },
     );
     const id = res.data?.messages?.[0]?.id;
     if (!id) {
@@ -68,6 +74,7 @@ async function postMessage(payload: Record<string, unknown>): Promise<WhatsAppSe
 /// the API's message.
 export function humanGraphError(err: unknown): string {
   if (!axios.isAxiosError(err)) return String(err);
+  if (isNetworkError(err)) return GRAPH_UNREACHABLE;
   const e = err.response?.data?.error as
     | { message?: string; code?: number; error_user_msg?: string; error_data?: { details?: string } }
     | undefined;
@@ -142,11 +149,13 @@ export async function uploadWhatsAppMedia(
     form.append("messaging_product", "whatsapp");
     form.append("type", mime);
     form.append("file", buffer, { filename, contentType: mime });
+    // A form-data body is a stream that can be read once, so no retry here.
     const res = await axios.post(`${GRAPH}/${graphVersion()}/${phoneId}/media`, form, {
       headers: { Authorization: `Bearer ${token}`, ...form.getHeaders() },
       // A chat attachment can be a 100 MB document; 20s was sized for a quote PDF.
       timeout: 120_000,
       maxBodyLength: Infinity,
+      ...GRAPH_NET,
     });
     const id: string | undefined = res.data?.id;
     if (!id) {
@@ -298,21 +307,20 @@ export async function fetchWhatsAppMedia(mediaId: string): Promise<WhatsAppMedia
     return null;
   }
   try {
-    const meta = await axios.get(`${GRAPH}/${graphVersion()}/${mediaId}`, {
-      headers: { Authorization: `Bearer ${token}` },
-      timeout: 15_000,
-    });
+    const meta = await withGraphRetry(
+      () => axios.get(`${GRAPH}/${graphVersion()}/${mediaId}`, { headers: { Authorization: `Bearer ${token}` }, timeout: 15_000, ...GRAPH_NET }),
+      { idempotent: true },
+    );
     const url: string | undefined = meta.data?.url;
     const mime: string = meta.data?.mime_type ?? "application/octet-stream";
     if (!url) {
       logger.error(`WhatsApp media ${mediaId}: no url in metadata`);
       return null;
     }
-    const bin = await axios.get<ArrayBuffer>(url, {
-      headers: { Authorization: `Bearer ${token}` },
-      responseType: "arraybuffer",
-      timeout: 20_000,
-    });
+    const bin = await withGraphRetry(
+      () => axios.get<ArrayBuffer>(url, { headers: { Authorization: `Bearer ${token}` }, responseType: "arraybuffer", timeout: 20_000, ...GRAPH_NET }),
+      { idempotent: true },
+    );
     return { buffer: Buffer.from(bin.data), mime };
   } catch (err) {
     const detail = axios.isAxiosError(err)

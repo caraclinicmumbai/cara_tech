@@ -208,6 +208,23 @@ Calls on the clinic's WhatsApp number — placing them, answering them, the call
 request and its reply on the thread — are [flow 18](18-whatsapp-calling.md). The `calls`
 webhook field is handled in the same route as messages.
 
+## When Meta can't be reached (2026-12-24)
+
+From 2026-12-22 production saw calls to graph.facebook.com fail at random (connection
+reset, TLS dropped, 15 s timeout): a few sends a day failed, and the template picker said
+"No approved templates found" — the fetch error was swallowed into an empty list, and the
+chat then kept that empty list until the page was reloaded. Now (`lib/providers/graphHttp.ts`):
+
+- Every Graph call connects over **IPv4** (`GRAPH_NET`), as Plivo recording downloads do.
+- **One retry** (`withGraphRetry`): reads (template list, media, lead ads) on any network
+  failure; **sends only when the request never reached Meta** (refused, unreachable, TLS
+  not established). A reset or timeout after the send was written is not retried — the
+  message may have been delivered — and the counsellor reads "Couldn't reach WhatsApp just
+  now. Check the chat before sending again".
+- The approved-template list keeps the **last list Meta returned** and serves it while
+  Meta can't be reached. With no earlier list, the picker says it couldn't reach WhatsApp
+  and offers **Try again**; "No approved templates" now means Meta really returned none.
+
 ## Key files
 
 - `lib/providers/whatsapp.ts` — Graph API send + media fetch; `isWhatsAppConfigured`

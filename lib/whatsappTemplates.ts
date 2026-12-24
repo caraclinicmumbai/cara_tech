@@ -6,6 +6,7 @@
 // an empty list (never throws) when the WABA isn't configured yet.
 import axios from "axios";
 import { logger } from "@/lib/logger";
+import { GRAPH_NET, withGraphRetry } from "@/lib/providers/graphHttp";
 import { getStringListSetting, setStringListSetting } from "@/lib/settings";
 
 const GRAPH = "https://graph.facebook.com";
@@ -49,8 +50,22 @@ function countParams(text: string): number {
   return nums.size;
 }
 
-/// Fetch APPROVED templates for the configured WABA. Empty list on misconfig/error.
-export async function listApprovedTemplates(): Promise<WhatsAppTemplate[]> {
+/// The last list Meta returned, kept for when Meta can't be reached. Templates change on
+/// Meta's review cycle (hours), so a list from a few minutes ago is right in practice —
+/// far better than a picker that says there are none.
+let lastGood: WhatsAppTemplate[] | null = null;
+
+/// Meta couldn't be reached and there's no earlier list to fall back on.
+export class TemplatesUnavailableError extends Error {
+  constructor() {
+    super("Couldn't reach WhatsApp to load templates");
+  }
+}
+
+/// Fetch APPROVED templates for the configured WABA. When Meta can't be reached, the last
+/// list it returned; with none, an empty list — or, with `strict`, TemplatesUnavailableError,
+/// so a picker can say "couldn't load" instead of "there are none".
+export async function listApprovedTemplates(opts: { strict?: boolean } = {}): Promise<WhatsAppTemplate[]> {
   const token = process.env.WHATSAPP_TOKEN;
   const wabaId = process.env.WHATSAPP_WABA_ID;
   if (!token || !wabaId) {
@@ -59,13 +74,14 @@ export async function listApprovedTemplates(): Promise<WhatsAppTemplate[]> {
   }
 
   try {
-    const res = await axios.get(`${GRAPH}/${graphVersion()}/${wabaId}/message_templates`, {
+    const res = await withGraphRetry(() => axios.get(`${GRAPH}/${graphVersion()}/${wabaId}/message_templates`, {
       params: { fields: "name,language,status,category,components", limit: 200 },
       headers: { Authorization: `Bearer ${token}` },
       timeout: 15_000,
-    });
+      ...GRAPH_NET,
+    }), { idempotent: true });
     const data: GraphTemplate[] = res.data?.data ?? [];
-    return data
+    lastGood = data
       .filter((t) => t.status === "APPROVED")
       .map((t) => {
         const body = t.components?.find((c) => c.type === "BODY")?.text ?? "";
@@ -81,11 +97,14 @@ export async function listApprovedTemplates(): Promise<WhatsAppTemplate[]> {
           requiresMedia: !!headerFormat && headerFormat !== "TEXT",
         };
       });
+    return lastGood;
   } catch (err) {
     const detail = axios.isAxiosError(err)
       ? JSON.stringify(err.response?.data ?? err.message)
       : String(err);
-    logger.error(`WhatsApp templates fetch failed: ${detail}`);
+    logger.error(`WhatsApp templates fetch failed${lastGood ? " — using the last list" : ""}: ${detail}`);
+    if (lastGood) return lastGood;
+    if (opts.strict) throw new TemplatesUnavailableError();
     return [];
   }
 }
@@ -172,8 +191,8 @@ export async function setTemplateDisabled(
 
 /// APPROVED templates the CRM may send: listApprovedTemplates() minus the disabled ones.
 /// Every picker and automated send uses this, not the raw list.
-export async function listUsableTemplates(): Promise<WhatsAppTemplate[]> {
-  const [all, disabled] = await Promise.all([listApprovedTemplates(), getDisabledTemplateNames()]);
+export async function listUsableTemplates(opts: { strict?: boolean } = {}): Promise<WhatsAppTemplate[]> {
+  const [all, disabled] = await Promise.all([listApprovedTemplates(opts), getDisabledTemplateNames()]);
   return all.filter((t) => !disabled.includes(t.name));
 }
 
@@ -214,11 +233,12 @@ export async function listAllTemplates(): Promise<WhatsAppTemplateRow[]> {
   const wabaId = process.env.WHATSAPP_WABA_ID;
   if (!token || !wabaId) return [];
   try {
-    const res = await axios.get(`${GRAPH}/${graphVersion()}/${wabaId}/message_templates`, {
+    const res = await withGraphRetry(() => axios.get(`${GRAPH}/${graphVersion()}/${wabaId}/message_templates`, {
       params: { fields: "id,name,language,status,category,components", limit: 200 },
       headers: { Authorization: `Bearer ${token}` },
       timeout: 15_000,
-    });
+      ...GRAPH_NET,
+    }), { idempotent: true });
     const data: GraphTemplate[] = res.data?.data ?? [];
     return data.map((t) => ({
       id: t.id ?? "",
@@ -275,6 +295,7 @@ export async function uploadSampleMedia(
       params: { file_name: filename, file_length: buffer.length, file_type: mime },
       headers: { Authorization: `Bearer ${token}` },
       timeout: 20_000,
+      ...GRAPH_NET,
     });
     const sessionId: string | undefined = session.data?.id;
     if (!sessionId) return { ok: false, error: "No upload session id returned" };
@@ -284,6 +305,7 @@ export async function uploadSampleMedia(
       headers: { Authorization: `OAuth ${token}`, file_offset: "0", "Content-Type": "application/octet-stream" },
       maxBodyLength: Infinity,
       timeout: 60_000,
+      ...GRAPH_NET,
     });
     const handle: string | undefined = up.data?.h;
     if (!handle) return { ok: false, error: "No file handle returned from upload" };
@@ -358,7 +380,7 @@ export async function createTemplate(input: CreateTemplateInput): Promise<Create
     const res = await axios.post(
       `${GRAPH}/${graphVersion()}/${wabaId}/message_templates`,
       { name, language: input.language, category: input.category, components },
-      { headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, timeout: 20_000 },
+      { headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, timeout: 20_000, ...GRAPH_NET },
     );
     return { ok: true, id: res.data?.id ?? "", status: res.data?.status ?? "PENDING" };
   } catch (err) {
@@ -387,6 +409,7 @@ export async function deleteTemplate(
       params: { name, hsm_id: id },
       headers: { Authorization: `Bearer ${token}` },
       timeout: 15_000,
+      ...GRAPH_NET,
     });
     templateCache = null;
     return { ok: true };
