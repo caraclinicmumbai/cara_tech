@@ -4,6 +4,7 @@
 // Graph API using a Page access token, and map field_data → NormalizedLead.
 // Docs: https://developers.facebook.com/docs/marketing-api/guides/lead-ads/retrieving
 import { createHmac, timingSafeEqual } from "crypto";
+import { GRAPH_NET, withGraphRetry } from "@/lib/providers/graphHttp";
 import axios from "axios";
 import type { NormalizedLead, LeadSource } from "@/lib/leadIntake";
 import { logger } from "@/lib/logger";
@@ -40,13 +41,18 @@ export async function fetchMetaLead(leadgenId: string): Promise<GraphLead> {
   if (!token) throw new Error("META_PAGE_ACCESS_TOKEN is not configured");
 
   const url = `https://graph.facebook.com/${GRAPH_VERSION}/${leadgenId}`;
-  const res = await axios.get<GraphLead>(url, {
-    params: {
-      access_token: token,
-      fields: "field_data,ad_id,form_id,campaign_id,campaign_name,platform",
-    },
-    timeout: 15_000,
-  });
+  const res = await withGraphRetry(
+    () =>
+      axios.get<GraphLead>(url, {
+        params: {
+          access_token: token,
+          fields: "field_data,ad_id,form_id,campaign_id,campaign_name,platform",
+        },
+        timeout: 15_000,
+        ...GRAPH_NET,
+      }),
+    { idempotent: true },
+  );
   return res.data;
 }
 
