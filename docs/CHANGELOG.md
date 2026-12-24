@@ -7,6 +7,19 @@ Format: newest first.
 
 ---
 
+## 2026-12-24 — WhatsApp survives flaky connections to Meta
+
+Merge `ae91d35` (commit `af494e6`). No migration. Flow doc updated:
+**[06-whatsapp-messaging.md](flows/06-whatsapp-messaging.md)**.
+
+- Since 2026-12-22 calls to Meta failed at random (connection reset, TLS dropped,
+  timeouts). The template picker showed "No approved templates found" and stayed empty
+  until a reload; some sends failed.
+- Every Graph call now connects over IPv4 and retries once when safe — a send only when it
+  never reached Meta, so no duplicates. The template list falls back to the last list Meta
+  returned; with none, the picker offers Try again. A send lost on the network tells the
+  counsellor to check the chat before resending.
+
 ## 2026-12-21 — Item dropdown fix
 
 Merge `b3eac09` (commit `96ab167`). No migration, no flow doc change.
